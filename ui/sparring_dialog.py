@@ -836,6 +836,7 @@ class SparringWorker(QThread):
             # 4. 다중 BGM 크로스페이드 및 오토 덕킹
             self.progress.emit(80, "배경음악(BGM) 믹싱 및 오토 덕킹 처리 중...")
             bgm_clip_path = ""
+            bgm_warnings = []
             valid_bgm = [p for p in self.bgm_paths if os.path.exists(p)]
             auto_ducking = self.params.get("auto_ducking", True)
 
@@ -845,6 +846,7 @@ class SparringWorker(QThread):
                     target_duration_ms=total_duration_ms,
                     crossfade_ms=2000
                 )
+                bgm_warnings = list(ShuttleRunEngine.last_bgm_errors)
                 if bgm_vol_db != 0.0:
                     bgm_raw = bgm_raw + bgm_vol_db
 
@@ -897,7 +899,8 @@ class SparringWorker(QThread):
                 "timeline_clips": timeline_clips,
                 "master_audio_path": output_master_path,
                 "suggested_filename": suggested_filename,
-                "total_duration_sec": total_duration_sec
+                "total_duration_sec": total_duration_sec,
+                "bgm_warnings": bgm_warnings,
             }
             self.finished.emit(True, "스파링 훈련 음원이 성공적으로 생성되었습니다.", result_data)
 
@@ -2010,7 +2013,7 @@ class SparringDialog(QDialog):
         dlg = GlobalAISettingsDialog(self)
         if dlg.exec():
             common = load_common_settings()
-            common_doc = common.get("common_doc_text", "").strip()
+            common_doc = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
             if common_doc and not getattr(self, '_ai_loaded_doc_text', ''):
                 self._ai_loaded_doc_text = common_doc
             if hasattr(self, 'status_lbl'):
@@ -2035,9 +2038,9 @@ class SparringDialog(QDialog):
             self.status_lbl.setText("⏳ 구글 드라이브 링크에서 수련계획표 내용을 불러오는 중...")
         QApplication.processEvents()
 
-        ok_fetch, result_text = fetch_text_from_url(url.strip())
-        if not ok_fetch:
-            QMessageBox.warning(self, "링크 불러오기 실패", result_text)
+        result_text = fetch_text_from_url(url.strip())
+        if not result_text or result_text.startswith("[링크 불러오기 오류"):
+            QMessageBox.warning(self, "링크 불러오기 실패", result_text or "내용을 가져올 수 없습니다.")
             if hasattr(self, 'status_lbl'):
                 self.status_lbl.setText("⚠️ 구글 드라이브 링크 불러오기에 실패했습니다.")
             return
@@ -2149,7 +2152,7 @@ class SparringDialog(QDialog):
         doc_text = getattr(self, '_ai_loaded_doc_text', '')
         if not doc_text:
             common = load_common_settings()
-            doc_text = common.get("common_doc_text", "").strip()
+            doc_text = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
 
         if not user_prompt and not doc_text:
             QMessageBox.information(
@@ -2654,6 +2657,14 @@ class SparringDialog(QDialog):
         if success:
             self.generated_result = result_data
             self.status_lbl.setText("✅ 훈련 음원 생성 완료!")
+            bgm_warnings = result_data.get("bgm_warnings") or []
+            if bgm_warnings:
+                QMessageBox.warning(
+                    self,
+                    "배경음악(BGM) 로드 경고",
+                    "일부 배경음악 파일을 불러오지 못해 무음으로 처리되었습니다:\n\n• "
+                    + "\n• ".join(bgm_warnings),
+                )
             
             dur_m = int(result_data['total_duration_sec'] // 60)
             dur_s = int(result_data['total_duration_sec'] % 60)

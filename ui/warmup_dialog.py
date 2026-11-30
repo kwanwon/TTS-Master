@@ -223,6 +223,7 @@ class WarmupSynthThread(QThread):
 
             # 5. 배경음악 준비
             bgm_clip_path = None
+            bgm_warnings = []
             bgm_track_audio = AudioSegment.silent(duration=total_duration_ms)
 
             valid_bgm = [p for p in self.bgm_paths if os.path.exists(p)]
@@ -233,13 +234,14 @@ class WarmupSynthThread(QThread):
                     target_duration_ms=total_duration_ms,
                     crossfade_ms=2000
                 )
+                bgm_warnings = list(ShuttleRunEngine.last_bgm_errors)
                 bgm_raw = bgm_raw + bgm_vol_db
 
                 if auto_ducking and duck_segments:
                     bgm_raw = ShuttleRunEngine.apply_auto_ducking(bgm_raw, duck_segments, duck_db=duck_db_val)
 
                 bgm_track_audio = bgm_raw[:total_duration_ms]
-                bgm_clip_path = os.path.join("projects", "temp_tts", "warmup_bgm_track.wav")
+                bgm_clip_path = os.path.join("projects", "temp_tts", f"warmup_bgm_{uuid.uuid4().hex[:6]}.wav")
                 bgm_track_audio.export(bgm_clip_path, format="wav")
 
             # 6. 마스터 오디오 합성 (WAV 내보내기용)
@@ -270,7 +272,7 @@ class WarmupSynthThread(QThread):
                 self.progress.emit(p, f"마스터 사운드 오버레이 합성 중... ({idx+1}/{len(events)})")
 
             master_canvas = normalize(master_canvas)
-            output_master_path = os.path.join("projects", "temp_tts", "warmup_master_audio.wav")
+            output_master_path = os.path.join("projects", "temp_tts", f"warmup_master_{uuid.uuid4().hex[:6]}.wav")
             master_canvas.export(output_master_path, format="wav")
 
             # 7. 타임라인 클립 데이터 구성
@@ -302,7 +304,8 @@ class WarmupSynthThread(QThread):
                 "timeline_clips": timeline_clips,
                 "master_audio_path": output_master_path,
                 "routine_name": self.params.get("routine_name", "준비운동"),
-                "language": lang
+                "language": lang,
+                "bgm_warnings": bgm_warnings,
             }
 
             self.finished.emit(True, "완료", result_data)
@@ -922,7 +925,7 @@ class WarmupDialog(QDialog):
         dlg = GlobalAISettingsDialog(self)
         if dlg.exec():
             common = load_common_settings()
-            common_doc = common.get("common_doc_text", "").strip()
+            common_doc = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
             if common_doc and not getattr(self, '_ai_loaded_doc_text', ''):
                 self._ai_loaded_doc_text = common_doc
             self.lbl_status.setText("✅ AI 키 및 공통 수련계획표 설정이 반영되었습니다.")
@@ -941,9 +944,9 @@ class WarmupDialog(QDialog):
             return
         self.lbl_status.setText("⏳ 구글 드라이브 링크에서 내용을 불러오는 중...")
         QApplication.processEvents()
-        ok_fetch, result_text = fetch_text_from_url(url.strip())
-        if not ok_fetch:
-            QMessageBox.warning(self, "링크 불러오기 실패", result_text)
+        result_text = fetch_text_from_url(url.strip())
+        if not result_text or result_text.startswith("[링크 불러오기 오류"):
+            QMessageBox.warning(self, "링크 불러오기 실패", result_text or "내용을 가져올 수 없습니다.")
             return
         self._ai_loaded_doc_text = result_text
         if not self.txt_ai_warmup_prompt.toPlainText().strip():
@@ -974,7 +977,7 @@ class WarmupDialog(QDialog):
         doc_text = getattr(self, '_ai_loaded_doc_text', '')
         if not doc_text:
             common = load_common_settings()
-            doc_text = common.get("common_doc_text", "").strip()
+            doc_text = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
 
         if not user_prompt and not doc_text:
             QMessageBox.information(
@@ -1261,6 +1264,14 @@ class WarmupDialog(QDialog):
             return
 
         self.generated_result = data
+        bgm_warnings = data.get("bgm_warnings") or []
+        if bgm_warnings:
+            QMessageBox.warning(
+                self,
+                "배경음악(BGM) 로드 경고",
+                "일부 배경음악 파일을 불러오지 못해 무음으로 처리되었습니다:\n\n• "
+                + "\n• ".join(bgm_warnings),
+            )
         dur_sec = data.get("total_duration_sec", 0.0)
         m = int(dur_sec // 60)
         s = int(dur_sec % 60)

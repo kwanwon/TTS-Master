@@ -104,6 +104,13 @@ class Qwen3Engine:
             self.active_model_type = required_type
             print(f"[{model_id}] loaded successfully!")
             return True
+        except ImportError as e:
+            self.last_error = (
+                "고성능 로컬 AI 런타임(torch / qwen_tts)이 설치되지 않은 환경입니다. "
+                f"Edge-TTS 엔진을 사용해 주세요. ({e})"
+            )
+            print("Qwen3-TTS 런타임 미포함:", e)
+            return False
         except Exception as e:
             self.last_error = f"Qwen3-TTS 모델 로드 오류: {e}"
             print("Qwen3-TTS 모델 로드 중 오류 발생:", e)
@@ -332,10 +339,16 @@ class Qwen3Engine:
 
     def _generate_audio_api(self, text, speed=1.0):
         if not self.api_key:
+            self.last_error = "DashScope API 키가 설정되지 않았습니다."
             print("[Qwen3-TTS API] API 키가 설정되지 않았습니다.")
             return None
-        import dashscope
-        from dashscope.audio.tts_v2 import SpeechSynthesizer
+        try:
+            import dashscope
+            from dashscope.audio.tts_v2 import SpeechSynthesizer
+        except ImportError:
+            self.last_error = "유료 API 모듈(dashscope)이 현재 배포 버전에 포함되어 있지 않습니다. [무료] Edge-TTS 화자를 사용해 주세요."
+            print("[Qwen3-TTS API] dashscope 패키지가 설치되지 않았습니다.")
+            return None
         dashscope.api_key = self.api_key
 
         print("[Qwen3-TTS API] DashScope API 요청 중...")

@@ -166,8 +166,12 @@ class MainWindow(QMainWindow):
         saved_voice = state.get("voice_combo", None)
         
         if saved_engine:
-            # 시작 시 무거운 Qwen3 모델이 아직 다운로드되지 않은 상태라면 가벼운 Edge-TTS로 안전하게 기본 설정
-            if "Qwen3" in saved_engine:
+            ok_avail, _ = TTSEngine.check_engine_availability(saved_engine)
+            if not ok_avail:
+                saved_engine = "Edge-TTS (초고음질 온라인)"
+                saved_voice = None
+            elif "Qwen3" in saved_engine:
+                # 시작 시 무거운 Qwen3 모델이 아직 다운로드되지 않은 상태라면 가벼운 Edge-TTS로 안전하게 기본 설정
                 repo_id = "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice" if "0.6B" in saved_engine else "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
                 helper = ModelInstallerThread(repo_id=repo_id)
                 if not helper._check_local_cache():
@@ -186,7 +190,7 @@ class MainWindow(QMainWindow):
         self.speed_slider.blockSignals(False)
         
         # 엔진 변경 처리 수동 호출 시 저장된 화자 복원 보호
-        self.on_engine_changed(self.engine_combo.currentText(), restore_voice=saved_voice)
+        self.on_engine_changed(self.engine_combo.currentText(), restore_voice=saved_voice, is_startup=True)
             
     def auto_save_state(self):
         state_dict = {
@@ -612,7 +616,7 @@ class MainWindow(QMainWindow):
             "• 수정 완료 후 아래 [⚙️ 로컬 렌더링 및 재생] 또는 [⬇️ 오디오 파일로 저장]을 누르세요."
         )
         font_local = self.local_input_text.font()
-        font_local.setFamily("Apple SD Gothic Neo")
+        font_local.setFamily("Apple SD Gothic Neo" if sys.platform == "darwin" else "Malgun Gothic")
         font_local.setPointSize(14)
         self.local_input_text.setFont(font_local)
         local_layout.addWidget(self.local_input_text, stretch=1)
@@ -778,13 +782,24 @@ class MainWindow(QMainWindow):
                 "딜런 (진지한 남성)",
                 "에릭 (차분한 남성)"
             ])
+            sep_idx = self.voice_combo.findText("--- Qwen3 내장 기본 목소리 ---")
+            if sep_idx >= 0 and hasattr(self.voice_combo.model(), "item"):
+                sep_item = self.voice_combo.model().item(sep_idx)
+                if sep_item:
+                    sep_item.setEnabled(False)
         
         if current:
             idx = self.voice_combo.findText(current)
             if idx >= 0:
                 self.voice_combo.setCurrentIndex(idx)
+            elif "Edge-TTS" not in engine_name:
+                sohee_idx = self.voice_combo.findText("소희 (차분한 여성)")
+                self.voice_combo.setCurrentIndex(sohee_idx if sohee_idx >= 0 else 0)
             else:
                 self.voice_combo.setCurrentIndex(0)
+        elif "Edge-TTS" not in engine_name:
+            sohee_idx = self.voice_combo.findText("소희 (차분한 여성)")
+            self.voice_combo.setCurrentIndex(sohee_idx if sohee_idx >= 0 else 0)
         else:
             self.voice_combo.setCurrentIndex(0)
         self.voice_combo.blockSignals(False)
@@ -987,7 +1002,23 @@ class MainWindow(QMainWindow):
             if isinstance(widget, QPushButton):
                 widget.setDisabled(locked)
         
-    def on_engine_changed(self, engine_name, restore_voice=None):
+    def on_engine_changed(self, engine_name, restore_voice=None, is_startup=False):
+        ok_avail, reason = TTSEngine.check_engine_availability(engine_name)
+        if not ok_avail:
+            if not is_startup:
+                QMessageBox.information(
+                    self,
+                    "고성능 업그레이드 전용 엔진 안내",
+                    f"{engine_name} 엔진은 향후 고성능 PC 업그레이드 시 사용하는 로컬 AI 모델입니다.\n\n"
+                    f"{reason}\n\n"
+                    "자동으로 [Edge-TTS (초고음질 온라인)] 엔진으로 전환합니다.",
+                )
+            self.engine_combo.blockSignals(True)
+            self.engine_combo.setCurrentText("Edge-TTS (초고음질 온라인)")
+            self.engine_combo.blockSignals(False)
+            engine_name = "Edge-TTS (초고음질 온라인)"
+            restore_voice = None
+
         # 1.7B 선택시 RAM 체크
         if "1.7B" in engine_name:
             ram_gb = self.check_system_ram()
@@ -1023,6 +1054,10 @@ class MainWindow(QMainWindow):
                 self.dl_status.setStyleSheet("color: #27ae60; font-weight: bold;")
                 self.dl_progress.hide()
                 self._set_ui_locked(False)
+                return
+
+            if self.installer_thread is not None and self.installer_thread.isRunning():
+                self.dl_status.setText("이전 모델 다운로드가 진행 중입니다. 완료 후 다시 시도해 주세요.")
                 return
 
             # 2. 로컬 캐시가 없는 경우에만 백그라운드 다운로드 진행
@@ -1074,7 +1109,7 @@ class MainWindow(QMainWindow):
         
     def setup_api_key(self):
         from PyQt6.QtWidgets import QInputDialog, QMessageBox
-        key, ok = QInputDialog.getText(self, "API Key 입력", "DashScope API Key를 입력하세요:\\n(발급받은 알리바바 클라우드 키)", text=self.api_key if self.api_key else "")
+        key, ok = QInputDialog.getText(self, "API Key 입력", "DashScope API Key를 입력하세요:\n(발급받은 알리바바 클라우드 키)", text=self.api_key if self.api_key else "")
         if ok and key.strip():
             self.api_key = key.strip()
             self.save_settings()
@@ -1106,14 +1141,14 @@ class MainWindow(QMainWindow):
         if current_text == "✨ 새 커스텀 보이스 추가":
             from PyQt6.QtWidgets import QInputDialog, QMessageBox
             
-            name, ok = QInputDialog.getText(self, "커스텀 보이스 이름", "어떤 목소리인지 이름을 입력하세요:\\n(예: 운동목소리, 부드러운 목소리 등)")
+            name, ok = QInputDialog.getText(self, "커스텀 보이스 이름", "어떤 목소리인지 이름을 입력하세요:\n(예: 운동목소리, 부드러운 목소리 등)")
             if not ok or not name.strip():
                 self.update_api_voice_combo_items()
                 self.api_voice_combo.setCurrentIndex(0)
                 return
             name = name.strip()
             
-            key, ok = QInputDialog.getText(self, "Custom Voice ID 입력", "알리바바 콘솔에서 발급받은\\nVoice ID를 입력하세요:\\n(예: cosyvoice-xxx)")
+            key, ok = QInputDialog.getText(self, "Custom Voice ID 입력", "알리바바 콘솔에서 발급받은\nVoice ID를 입력하세요:\n(예: cosyvoice-xxx)")
             if ok and key.strip():
                 if not hasattr(self, 'custom_api_voices'):
                     self.custom_api_voices = {}
@@ -1197,6 +1232,15 @@ class MainWindow(QMainWindow):
                 self.dl_status.setText(f"⚡ [Edge-TTS] 실시간 음성 생성 중... (화자: {voice_label})")
             else:
                 # [유료 모드] 알리바바 DashScope API
+                if not TTSEngine.is_dashscope_available():
+                    QMessageBox.information(
+                        self,
+                        "유료 API 모듈 미포함 안내",
+                        "유료 DashScope API 모듈이 현재 버전에 포함되어 있지 않습니다.\n"
+                        "무료 무제한 화자([무료] 선히/인준/현수)를 선택해 주세요."
+                    )
+                    return
+
                 if not self.api_key:
                     QMessageBox.warning(self, "API Key 필요", "유료 음성을 사용하려면 DashScope API Key를 먼저 설정해주세요.\n무료 사용을 원하시면 '[무료]' 화자를 선택해 주세요.")
                     self.setup_api_key()
@@ -1280,6 +1324,11 @@ class MainWindow(QMainWindow):
         
     def stop_temp_audio(self):
         pygame.mixer.music.stop()
+        if hasattr(pygame.mixer.music, "unload"):
+            try:
+                pygame.mixer.music.unload()
+            except Exception:
+                pass
         self.playback_state = "STOPPED"
 
     def on_save_audio(self):
@@ -1310,7 +1359,7 @@ class MainWindow(QMainWindow):
             current_voice == getattr(self, 'last_rendered_voice', '')):
             import shutil
             shutil.copy(self.temp_playback_file, save_path)
-            QMessageBox.information(self, "성공", f"방금 미리듣기 하신 완벽한 오디오를 즉시 저장했습니다!\\n{save_path}")
+            QMessageBox.information(self, "성공", f"방금 미리듣기 하신 완벽한 오디오를 즉시 저장했습니다!\n{save_path}")
             return
 
         # 새로 렌더링이 필요한 경우
@@ -1326,7 +1375,6 @@ class MainWindow(QMainWindow):
         if audio:
             audio.export(save_path, format="wav")
             QMessageBox.information(self, "성공", f"오디오가 성공적으로 렌더링 및 저장되었습니다.\n{save_path}")
-            self.dl_status.setText("저장 완료.")
             self.dl_status.setText("저장 완료.")
         else:
             QMessageBox.warning(self, "오류", "오디오 생성에 실패했습니다.")
@@ -1418,7 +1466,7 @@ class MainWindow(QMainWindow):
         dlg = GlobalAISettingsDialog(self)
         if dlg.exec():
             common = load_common_settings()
-            common_doc = common.get("common_doc_text", "").strip()
+            common_doc = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
             if common_doc and not getattr(self, '_ai_main_doc_text', ''):
                 self._ai_main_doc_text = common_doc
 
@@ -1437,9 +1485,9 @@ class MainWindow(QMainWindow):
         if not ok or not url.strip():
             return
 
-        ok_fetch, result_text = fetch_text_from_url(url.strip())
-        if not ok_fetch:
-            QMessageBox.warning(self, "링크 불러오기 실패", result_text)
+        result_text = fetch_text_from_url(url.strip())
+        if not result_text or result_text.startswith("[링크 불러오기 오류"):
+            QMessageBox.warning(self, "링크 불러오기 실패", result_text or "내용을 가져올 수 없습니다.")
             return
 
         self._ai_main_doc_text = result_text
@@ -1477,7 +1525,7 @@ class MainWindow(QMainWindow):
         doc_text = getattr(self, '_ai_main_doc_text', '')
         if not doc_text:
             common = load_common_settings()
-            doc_text = common.get("common_doc_text", "").strip()
+            doc_text = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
 
         if not hasattr(self, 'audio_editor_tab') or not self.audio_editor_tab:
             return
@@ -1502,7 +1550,7 @@ class MainWindow(QMainWindow):
         doc_text = getattr(self, '_ai_main_doc_text', '')
         if not doc_text:
             common = load_common_settings()
-            doc_text = common.get("common_doc_text", "").strip()
+            doc_text = (common.get("common_info", "") or common.get("common_doc_text", "")).strip()
 
         selected_target = "general_tts" if force_general_tts else (
             self.combo_ai_target_platform.currentData() if hasattr(self, 'combo_ai_target_platform') else "auto"
@@ -1624,19 +1672,32 @@ class MainWindow(QMainWindow):
         )
 
     def closeEvent(self, event):
-        """윈도우/맥 닫기(X) 시 pygame 오디오 엔진 및 백그라운드 리소스 완전 정리"""
+        """윈도우/맥 닫기(X) 시 상태 저장, 락 정리 및 pygame 오디오 엔진 완전 정리"""
+        try:
+            self.auto_save_state()
+        except Exception:
+            pass
+        try:
+            import tempfile
+            lock_file = os.path.join(tempfile.gettempdir(), "aimaster_tts_running.lock")
+            if os.path.exists(lock_file):
+                os.remove(lock_file)
+        except Exception:
+            pass
         try:
             import pygame
             if pygame.mixer.get_init():
                 pygame.mixer.music.stop()
+                if hasattr(pygame.mixer.music, "unload"):
+                    pygame.mixer.music.unload()
                 pygame.mixer.stop()
                 pygame.mixer.quit()
         except Exception:
             pass
         event.accept()
         QApplication.quit()
-        import os
-        os._exit(0)
+        import os as _os
+        _os._exit(0)
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)

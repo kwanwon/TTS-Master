@@ -3,6 +3,7 @@ import sys
 import uuid
 import subprocess
 import threading
+import importlib.util
 os.environ["COQUI_TOS_AGREED"] = "1"
 os.environ["PYTORCH_ENABLE_MPS_FALLBACK"] = "1"
 import tempfile
@@ -50,6 +51,13 @@ class CoquiEngine:
                 self.tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2").to(self.device)
                 print("Coqui Model loaded successfully!")
                 return True
+            except ImportError as e:
+                self.last_error = (
+                    "고성능 로컬 AI 런타임(torch / Coqui TTS)이 현재 배포 버전에 포함되어 있지 않습니다. "
+                    f"'Edge-TTS (초고음질 온라인)' 엔진을 사용해 주세요. ({e})"
+                )
+                print("Coqui TTS 런타임 미포함:", e)
+                return False
             except Exception as e:
                 self.last_error = f"Coqui TTS 모델 로드 실패: {e}"
                 print("Coqui TTS 로드 중 오류 발생:", e)
@@ -512,6 +520,38 @@ class TTSEngine:
         self._lock = threading.Lock()   # 동시 호출 방지 잠금장치
         self.is_busy = False             # 현재 생성 중인지 상태 플래그
         self.last_error = ""
+
+    @staticmethod
+    def check_engine_availability(engine_name: str) -> tuple[bool, str]:
+        """Checks whether required runtime packages are installed for the selected engine."""
+        if not engine_name or "Edge-TTS" in engine_name:
+            return True, ""
+        if "Qwen3" in engine_name:
+            has_torch = importlib.util.find_spec("torch") is not None
+            has_qwen = importlib.util.find_spec("qwen_tts") is not None
+            if not (has_torch and has_qwen):
+                return (
+                    False,
+                    "현재 배포 버전에는 고성능 PC 업그레이드용 로컬 AI 엔진(PyTorch / Qwen3-TTS)이 포함되어 있지 않습니다.\n"
+                    "별도 설치 없이 즉시 사용 가능한 'Edge-TTS (초고음질 온라인)' 엔진을 사용해 주세요.",
+                )
+            return True, ""
+        if "Coqui" in engine_name:
+            has_torch = importlib.util.find_spec("torch") is not None
+            has_tts = importlib.util.find_spec("TTS") is not None
+            if not (has_torch and has_tts):
+                return (
+                    False,
+                    "현재 배포 버전에는 고성능 PC 업그레이드용 로컬 AI 엔진(PyTorch / Coqui XTTS)이 포함되어 있지 않습니다.\n"
+                    "별도 설치 없이 즉시 사용 가능한 'Edge-TTS (초고음질 온라인)' 엔진을 사용해 주세요.",
+                )
+            return True, ""
+        return True, ""
+
+    @staticmethod
+    def is_dashscope_available() -> bool:
+        """Checks whether Alibaba DashScope SDK is available."""
+        return importlib.util.find_spec("dashscope") is not None
 
     def _create_qwen3(self, model_size):
         from core.qwen3_engine import Qwen3Engine

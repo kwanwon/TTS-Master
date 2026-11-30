@@ -2,6 +2,8 @@ import os
 import json
 import pygame
 import re
+import uuid
+import tempfile
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget, QListWidgetItem,
     QTabWidget, QTabBar, QGroupBox, QLabel, QSlider, QTableWidget, QTableWidgetItem, QCheckBox,
@@ -43,23 +45,43 @@ class PlaybackThread(QThread):
                         
                     self.item_playing.emit(i)
                     
-                    # Play audio via specific channel
-                    sound = pygame.mixer.Sound(path)
-                    channel.play(sound)
-                    
-                    # Wait for audio to finish, handling pause and stop
-                    while channel.get_busy() or self._is_paused:
-                        if self._is_stopped:
-                            channel.stop()
-                            break
-                        if self._is_paused:
-                            channel.pause()
-                            # Loop until unpaused or stopped
-                            while self._is_paused and not self._is_stopped:
-                                self.msleep(100)
-                            if not self._is_stopped:
-                                channel.unpause()
-                        self.msleep(100)
+                    # Play audio via specific channel (fallback to pydub WAV decode if SDL_mixer cannot load format)
+                    tmp_wav = None
+                    try:
+                        sound = pygame.mixer.Sound(path)
+                    except Exception:
+                        try:
+                            from pydub import AudioSegment
+                            seg = AudioSegment.from_file(path)
+                            tmp_wav = os.path.join(tempfile.gettempdir(), f"sched_play_{uuid.uuid4().hex[:8]}.wav")
+                            seg.export(tmp_wav, format="wav")
+                            sound = pygame.mixer.Sound(tmp_wav)
+                        except Exception as decode_err:
+                            print(f"[SchedulerTab] 오디오 재생 불가 ({path}): {decode_err}")
+                            continue
+
+                    try:
+                        channel.play(sound)
+                        
+                        # Wait for audio to finish, handling pause and stop
+                        while channel.get_busy() or self._is_paused:
+                            if self._is_stopped:
+                                channel.stop()
+                                break
+                            if self._is_paused:
+                                channel.pause()
+                                # Loop until unpaused or stopped
+                                while self._is_paused and not self._is_stopped:
+                                    self.msleep(100)
+                                if not self._is_stopped:
+                                    channel.unpause()
+                            self.msleep(100)
+                    finally:
+                        if tmp_wav and os.path.exists(tmp_wav):
+                            try:
+                                os.remove(tmp_wav)
+                            except Exception:
+                                pass
                         
                     if self._is_stopped:
                         break
@@ -705,9 +727,14 @@ class SchedulerTab(QWidget):
             
             try:
                 if os.path.exists(path):
-                    sound = pygame.mixer.Sound(path)
-                    total_seconds += sound.get_length()
-            except:
+                    try:
+                        sound = pygame.mixer.Sound(path)
+                        total_seconds += sound.get_length()
+                    except Exception:
+                        from pydub import AudioSegment
+                        seg = AudioSegment.from_file(path)
+                        total_seconds += len(seg) / 1000.0
+            except Exception:
                 pass
             total_seconds += delay
             

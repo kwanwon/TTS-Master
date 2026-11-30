@@ -37,7 +37,6 @@ def load_gemini_env() -> dict:
         os.path.join(_get_user_config_dir(), ".env"),
         os.path.join(os.getcwd(), ".env"),
         os.path.join(base_dir, ".env"),
-        "/Users/gm2hapkido/Desktop/TTS컨트롤/.env",
     ]
 
     for env_path in candidates:

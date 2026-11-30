@@ -1,6 +1,6 @@
 {
-  "version": "1.9.25",
-  "release_date": "2026-11-24",
+  "version": "1.9.26",
+  "release_date": "2026-11-30",
   "app_name": "AIMaster_TTS",
-  "description": "Windows 빌드 실제 ffmpeg/ffprobe 바이너리 번들링 검증 완료 (배경음악 재생 및 Edge-TTS 남녀 성우 정상화)"
+  "description": "Windows 배경음악(MP3/M4A/OGG) 디코딩·내보내기·파일잠금 전면 수정, 로컬 AI 모델 선택 안전 폴백, 저메모리 오토덕킹, 구글링크 및 공통 수련계획표 연동 수정"
 }

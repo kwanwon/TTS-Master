@@ -15,6 +15,8 @@ from pydub.effects import normalize
 
 
 class ShuttleRunEngine:
+    last_bgm_errors: List[str] = []
+
     # 4-tier skill level presets: starting speed (km/h), speed increase per level (km/h), turn deceleration (seconds)
     PRESETS = {
         "beginner": {
@@ -270,28 +272,38 @@ class ShuttleRunEngine:
             decay_curve = 0.5 * (1.0 + np.cos(np.pi * t_out))
             envelope_ms[fade_start_ms:] = envelope_ms[fade_start_ms:] * decay_curve
 
-        # 4. Apply envelope to audio samples
+        # 4. Apply envelope to audio samples in 10s chunks to minimize peak RAM usage
         channels = bgm_audio.channels
         frame_rate = bgm_audio.frame_rate
         sample_width = bgm_audio.sample_width
 
-        raw_samples = np.array(bgm_audio.get_array_of_samples(), dtype=np.float32)
-        total_frames = len(raw_samples) // channels
+        src_samples = np.frombuffer(bgm_audio._data, dtype=np.int16)
+        total_samples = len(src_samples)
+        total_frames = total_samples // channels
+        out_samples = np.empty(total_samples, dtype=np.int16)
 
-        time_indices_ms = (np.arange(total_frames, dtype=np.float32) * (1000.0 / frame_rate)).astype(np.int32)
-        time_indices_ms = np.clip(time_indices_ms, 0, total_len_ms - 1)
-        frame_envelope = envelope_ms[time_indices_ms]
+        chunk_frames = max(1, frame_rate * 10)
+        ms_per_frame = 1000.0 / frame_rate
 
-        if channels == 1:
-            ducked_samples = raw_samples * frame_envelope
-        else:
-            sample_envelope = np.repeat(frame_envelope, channels)
-            ducked_samples = raw_samples * sample_envelope
+        for start_frame in range(0, total_frames, chunk_frames):
+            end_frame = min(total_frames, start_frame + chunk_frames)
+            start_idx = start_frame * channels
+            end_idx = end_frame * channels
 
-        ducked_samples = np.clip(ducked_samples, -32768.0, 32767.0).astype(np.int16)
+            chunk_f = src_samples[start_idx:end_idx].astype(np.float32)
+            time_idx_ms = (np.arange(start_frame, end_frame, dtype=np.float32) * ms_per_frame).astype(np.int32)
+            time_idx_ms = np.clip(time_idx_ms, 0, total_len_ms - 1)
+            frame_env = envelope_ms[time_idx_ms]
+
+            if channels == 1:
+                chunk_ducked = chunk_f * frame_env
+            else:
+                chunk_ducked = chunk_f * np.repeat(frame_env, channels)
+
+            out_samples[start_idx:end_idx] = np.clip(chunk_ducked, -32768.0, 32767.0).astype(np.int16)
 
         return AudioSegment(
-            data=ducked_samples.tobytes(),
+            data=out_samples.tobytes(),
             sample_width=sample_width,
             frame_rate=frame_rate,
             channels=channels
@@ -308,8 +320,12 @@ class ShuttleRunEngine:
         Loads multiple BGM files and crossfades them sequentially.
         If total length is shorter than target_duration_ms, loops the playlist seamlessly.
         """
+        cls.last_bgm_errors = []
         valid_paths = [p for p in bgm_paths if os.path.exists(p)]
         if not valid_paths:
+            for p in bgm_paths:
+                if p and not os.path.exists(p):
+                    cls.last_bgm_errors.append(f"{os.path.basename(p)}: 파일을 찾을 수 없습니다.")
             return AudioSegment.silent(duration=target_duration_ms)
 
         playlist = []
@@ -317,9 +333,11 @@ class ShuttleRunEngine:
             try:
                 seg = AudioSegment.from_file(p)
                 if len(seg) > 500:
+                    seg = seg.set_frame_rate(44100).set_channels(2).set_sample_width(2)
                     playlist.append(seg)
             except Exception as e:
                 print(f"[ShuttleRunEngine] Failed to load BGM {p}: {e}")
+                cls.last_bgm_errors.append(f"{os.path.basename(p)}: {e}")
 
         if not playlist:
             return AudioSegment.silent(duration=target_duration_ms)

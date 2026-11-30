@@ -86,23 +86,177 @@ try:
         pydub.utils.get_prober_name = lambda: ffprobe_bin
         print(f"[Init] ffprobe detected & patched: {ffprobe_bin}")
 
+    # Patch mediainfo_json to handle bits_per_sample == 0 (pcm_s0le error on MP3/M4A/OGG)
+    import pydub.utils
+    import pydub.audio_segment
+    _orig_mediainfo_json = pydub.utils.mediainfo_json
+
+    def _safe_mediainfo_json(*args, **kwargs):
+        info = _orig_mediainfo_json(*args, **kwargs)
+        if isinstance(info, dict) and isinstance(info.get("streams"), list):
+            audio_streams = [s for s in info["streams"] if isinstance(s, dict) and s.get("codec_type") == "audio"]
+            if not audio_streams:
+                return None
+            for s in audio_streams:
+                bps = s.get("bits_per_sample")
+                try:
+                    bps_int = int(bps) if bps is not None else 0
+                except (ValueError, TypeError):
+                    bps_int = 0
+                if bps_int not in (8, 16, 24, 32):
+                    s["bits_per_sample"] = 16
+        return info
+
+    pydub.utils.mediainfo_json = _safe_mediainfo_json
+    pydub.audio_segment.mediainfo_json = _safe_mediainfo_json
+
     # Windows --windowed 환경에서 pydub의 ffmpeg/ffprobe 호출 시 콘솔 창 깜빡임 및 핸들 오류 방지
+    import subprocess
+    import types
+    import io
+    import uuid
+    import pydub.exceptions
+
+    class _SilentPopen(subprocess.Popen):
+        def __init__(self, *args, **kwargs):
+            if sys.platform == "win32":
+                flags = kwargs.get("creationflags", 0) or 0
+                create_new_console = getattr(subprocess, "CREATE_NEW_CONSOLE", 0x00000010)
+                if not (flags & create_new_console):
+                    flags |= 0x08000000  # CREATE_NO_WINDOW
+                kwargs["creationflags"] = flags
+            if kwargs.get("stdin") is None:
+                kwargs["stdin"] = subprocess.DEVNULL
+            super().__init__(*args, **kwargs)
+
     if sys.platform == "win32":
-        import subprocess
-        import pydub.utils
-        import pydub.audio_segment
-        _orig_popen = subprocess.Popen
-
-        class _SilentPopen(subprocess.Popen):
-            def __init__(self, *args, **kwargs):
-                kwargs.setdefault("creationflags", 0)
-                kwargs["creationflags"] |= 0x08000000  # CREATE_NO_WINDOW
-                if kwargs.get("stdin") is None:
-                    kwargs["stdin"] = subprocess.DEVNULL
-                super().__init__(*args, **kwargs)
-
+        _pydub_subprocess = types.SimpleNamespace(
+            Popen=_SilentPopen,
+            PIPE=subprocess.PIPE,
+            DEVNULL=subprocess.DEVNULL,
+            STDOUT=subprocess.STDOUT,
+            run=subprocess.run,
+        )
         pydub.utils.Popen = _SilentPopen
-        pydub.audio_segment.Popen = _SilentPopen
+        pydub.audio_segment.subprocess = _pydub_subprocess
+
+    # Windows non-WAV export fix: avoid NamedTemporaryFile lock (Permission denied) in pydub 0.25.1
+    _orig_audio_export = pydub.AudioSegment.export
+
+    def _safe_audio_export(
+        self,
+        out_f=None,
+        format="mp3",
+        codec=None,
+        bitrate=None,
+        parameters=None,
+        tags=None,
+        id3v2_version="4",
+        cover=None,
+    ):
+        format_lower = (format or "mp3").lower()
+        if format_lower == "raw" or (
+            format_lower == "wav"
+            and codec is None
+            and parameters is None
+            and tags is None
+            and cover is None
+        ):
+            return _orig_audio_export(
+                self,
+                out_f=out_f,
+                format=format,
+                codec=codec,
+                bitrate=bitrate,
+                parameters=parameters,
+                tags=tags,
+                id3v2_version=id3v2_version,
+                cover=cover,
+            )
+
+        tmp_in_wav = os.path.join(tempfile.gettempdir(), f"pydub_in_{uuid.uuid4().hex[:10]}.wav")
+        tmp_out = os.path.join(tempfile.gettempdir(), f"pydub_out_{uuid.uuid4().hex[:10]}.{format_lower}")
+        try:
+            _orig_audio_export(self, tmp_in_wav, format="wav")
+            cmd = [self.converter, "-y", "-f", "wav", "-i", tmp_in_wav]
+
+            eff_codec = codec
+            if eff_codec is None:
+                eff_codec = "aac" if format_lower == "m4a" else self.DEFAULT_CODECS.get(format_lower, None)
+
+            if cover is not None:
+                if cover.lower().endswith((".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")) and format_lower == "mp3":
+                    cmd.extend(["-i", cover, "-map", "0", "-map", "1", "-c:v", "mjpeg"])
+                else:
+                    raise AttributeError(
+                        "Currently cover images are only supported by MP3 files. The allowed image formats are: .tif, .jpg, .bmp, .jpeg and .png."
+                    )
+
+            if eff_codec is not None:
+                cmd.extend(["-acodec", eff_codec])
+            if bitrate is not None:
+                cmd.extend(["-b:a", bitrate])
+            if parameters is not None:
+                cmd.extend(parameters)
+            if tags is not None:
+                if not isinstance(tags, dict):
+                    raise pydub.exceptions.InvalidTag("Tags must be a dictionary.")
+                for k, v in tags.items():
+                    cmd.extend(["-metadata", f"{k}={v}"])
+                if format_lower == "mp3":
+                    if id3v2_version not in ("3", "4"):
+                        raise pydub.exceptions.InvalidID3TagVersion("id3v2_version not allowed")
+                    cmd.extend(["-id3v2_version", id3v2_version])
+
+            if sys.platform == "darwin" and eff_codec == "mp3":
+                cmd.extend(["-write_xing", "0"])
+
+            if format_lower == "m4a":
+                cmd.append(tmp_out)
+            else:
+                cmd.extend(["-f", format_lower, tmp_out])
+
+            run_kwargs = {
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.PIPE,
+                "stderr": subprocess.PIPE,
+            }
+            if sys.platform == "win32":
+                run_kwargs["creationflags"] = 0x08000000
+            res = subprocess.run(cmd, **run_kwargs)
+            if res.returncode != 0 or not os.path.exists(tmp_out):
+                raise pydub.exceptions.CouldntEncodeError(
+                    f"Encoding failed. ffmpeg returned error code: {res.returncode}\n"
+                    f"Output from ffmpeg:\n{res.stderr.decode(errors='ignore')}"
+                )
+
+            if out_f is None:
+                with open(tmp_out, "rb") as rf:
+                    return io.BytesIO(rf.read())
+            if hasattr(out_f, "write"):
+                with open(tmp_out, "rb") as rf:
+                    out_f.write(rf.read())
+                if hasattr(out_f, "seek"):
+                    out_f.seek(0)
+                return out_f
+
+            dest_path = os.fspath(out_f)
+            dest_dir = os.path.dirname(os.path.abspath(dest_path))
+            if dest_dir:
+                os.makedirs(dest_dir, exist_ok=True)
+            shutil.copyfile(tmp_out, dest_path)
+            return io.BytesIO()
+        finally:
+            for tmp_p in (tmp_in_wav, tmp_out):
+                try:
+                    if os.path.exists(tmp_p):
+                        os.remove(tmp_p)
+                except Exception:
+                    pass
+
+    pydub.AudioSegment._win_safe_export = _safe_audio_export
+    if sys.platform == "win32":
+        pydub.AudioSegment.export = _safe_audio_export
 except Exception as e:
     print(f"[Init] ffmpeg setup warning: {e}")
 
@@ -131,12 +285,48 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
     sys.path.insert(0, sys._MEIPASS)
 
-# 기본 필수 효과음 에셋(비프, 휘슬, 차임벨, 카운트다운, 대북음) 자동 생성
+# 번들된 effects(심판 구령 wav 등) 동기화 및 기본 필수 효과음 에셋 자동 생성
 try:
+    import shutil as _shutil
+    target_effects_dir = os.path.join(APP_DATA_DIR, "effects")
+    os.makedirs(target_effects_dir, exist_ok=True)
+    for src_effects_dir in [os.path.join(app_dir, "effects"), os.path.join(meipass_dir, "effects") if meipass_dir else ""]:
+        if src_effects_dir and os.path.isdir(src_effects_dir) and os.path.abspath(src_effects_dir) != os.path.abspath(target_effects_dir):
+            for fname in os.listdir(src_effects_dir):
+                if fname.lower().endswith((".wav", ".mp3")):
+                    src_fp = os.path.join(src_effects_dir, fname)
+                    dst_fp = os.path.join(target_effects_dir, fname)
+                    if os.path.isfile(src_fp) and (not os.path.exists(dst_fp) or os.path.getsize(dst_fp) == 0):
+                        try:
+                            _shutil.copy2(src_fp, dst_fp)
+                        except Exception:
+                            pass
     from utils.effects_generator import ensure_default_effects
-    ensure_default_effects(os.path.join(APP_DATA_DIR, "effects"))
+    ensure_default_effects(target_effects_dir)
 except Exception as e:
     print(f"[Init] Effects generation warning: {e}")
+
+# 24시간 경과된 temp_tts 임시 오디오 자동 정리 (cue_cache 하위 폴더 보존)
+def _cleanup_old_temp_tts():
+    try:
+        import time
+        temp_tts_dir = os.path.join(APP_DATA_DIR, "projects", "temp_tts")
+        if not os.path.isdir(temp_tts_dir):
+            return
+        cutoff = time.time() - 86400
+        for fname in os.listdir(temp_tts_dir):
+            fpath = os.path.join(temp_tts_dir, fname)
+            if os.path.isfile(fpath) and fname.lower().endswith((".wav", ".mp3")):
+                try:
+                    if os.path.getmtime(fpath) < cutoff:
+                        os.remove(fpath)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+import threading as _init_threading
+_init_threading.Thread(target=_cleanup_old_temp_tts, daemon=True).start()
 
 from PyQt6.QtWidgets import QApplication, QDialog, QMessageBox
 from PyQt6.QtCore import Qt

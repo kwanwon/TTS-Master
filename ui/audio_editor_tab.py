@@ -419,10 +419,10 @@ class AudioEditorTab(QWidget):
         # 타임라인 UI 상 전체 길이를 max_len으로 설정하되, 최소 10초
         self.bgm_length = max(max_len, 10.0)
 
-        # Windows 파일 락 회피: 임시 파일로 먼저 믹싱 출력 후 교체
+        # Windows 파일 락 회피: 매 믹싱마다 고유 임시 파일로 출력 후 포인터 교체
         mix_dir = os.path.dirname(self.auto_mix_path)
         os.makedirs(mix_dir, exist_ok=True)
-        tmp_mix_path = os.path.join(mix_dir, "auto_mix_tmp.wav")
+        tmp_mix_path = os.path.join(mix_dir, f"auto_mix_{uuid.uuid4().hex[:8]}.wav")
             
         params = {
             'timeline': timeline_data,
@@ -442,13 +442,14 @@ class AudioEditorTab(QWidget):
         if status == "preview_success":
             try:
                 from pydub import AudioSegment
-                import shutil
                 self._release_mixer_file()
-                if msg != self.auto_mix_path and os.path.exists(msg):
+                old_path = self.auto_mix_path
+                self.auto_mix_path = msg
+                if old_path and old_path != self.auto_mix_path and os.path.exists(old_path):
                     try:
-                        os.replace(msg, self.auto_mix_path)
+                        os.remove(old_path)
                     except Exception:
-                        shutil.copy2(msg, self.auto_mix_path)
+                        pass
                 audio = AudioSegment.from_file(self.auto_mix_path)
                 self.bgm_length = len(audio) / 1000.0
                 self.bgm_lbl.setText("✅ 실시간 재생 준비 완료")
@@ -773,8 +774,11 @@ class AudioEditorTab(QWidget):
         if not timeline_data:
             QMessageBox.warning(self, "경고", "배치된 클립이 없습니다.")
             return
-            
-        output_file = os.path.join(os.getcwd(), "projects", "temp_tts", "preview_mix.wav")
+
+        self._release_mixer_file()
+        mix_dir = os.path.join(os.getcwd(), "projects", "temp_tts")
+        os.makedirs(mix_dir, exist_ok=True)
+        output_file = os.path.join(mix_dir, f"preview_mix_{uuid.uuid4().hex[:8]}.wav")
         params = {
             'timeline': timeline_data,
             'output': output_file,
@@ -845,10 +849,14 @@ class AudioEditorTab(QWidget):
             QMessageBox.information(self, "성공", "파일 저장이 완료되었습니다!\n" + msg)
         elif status == "preview_success":
             try:
+                self._release_mixer_file()
                 pygame.mixer.music.load(msg)
                 pygame.mixer.music.play()
                 self.is_playing = True
+                self.is_paused = False
                 self.current_time = 0.0
+                self.play_start_time = time.time()
+                self.play_start_offset = 0.0
                 
                 from pydub import AudioSegment
                 audio = AudioSegment.from_file(msg)
@@ -1022,16 +1030,25 @@ class AudioEditorTab(QWidget):
             QMessageBox.critical(self, "마법사 실행 오류", f"스파링 마법사 실행 중 오류가 발생했습니다:\n{e}")
 
     def _apply_wizard_master_audio(self, master_path: str):
-        """마법사 완성 마스터 오디오를 즉시 재생 파일로 안전하게 복사 (Windows 파일 잠금 해제 포함)"""
+        """마법사 완성 마스터 오디오를 즉시 재생 파일로 안전하게 복사 (Windows 파일 잠금 회피)"""
         if hasattr(self, "auto_mix_timer") and self.auto_mix_timer.isActive():
             self.auto_mix_timer.stop()
         self.auto_mix_pending = False
         if master_path and os.path.exists(master_path):
             import shutil
-            os.makedirs(os.path.dirname(self.auto_mix_path), exist_ok=True)
+            mix_dir = os.path.dirname(self.auto_mix_path)
+            os.makedirs(mix_dir, exist_ok=True)
+            new_mix_path = os.path.join(mix_dir, f"auto_mix_{uuid.uuid4().hex[:8]}.wav")
             self._release_mixer_file()
             try:
-                shutil.copy2(master_path, self.auto_mix_path)
+                shutil.copy2(master_path, new_mix_path)
+                old_path = self.auto_mix_path
+                self.auto_mix_path = new_mix_path
+                if old_path and old_path != self.auto_mix_path and os.path.exists(old_path):
+                    try:
+                        os.remove(old_path)
+                    except Exception:
+                        pass
                 self.bgm_lbl.setText("✅ 실시간 재생 준비 완료")
             except Exception as e:
                 print(f"[AudioEditor] 마스터 오디오 복사 실패 -> 자동 믹싱 전환: {e}")

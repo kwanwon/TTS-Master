@@ -756,6 +756,7 @@ class ShuttleRunWorker(QThread):
             total_duration_ms = int(total_duration_sec * 1000)
 
             bgm_clip_path = ""
+            bgm_warnings = []
             bgm_paths = self.config.get("bgm_paths", [])
             if not bgm_paths and self.config.get("bgm_path"):
                 bgm_paths = [self.config["bgm_path"]]
@@ -767,6 +768,7 @@ class ShuttleRunWorker(QThread):
                     target_duration_ms=total_duration_ms,
                     crossfade_ms=2000
                 )
+                bgm_warnings = list(ShuttleRunEngine.last_bgm_errors)
 
                 # 사용자 지정 BGM 볼륨 적용
                 if bgm_vol_db != 0.0:
@@ -829,7 +831,8 @@ class ShuttleRunWorker(QThread):
                 "distance": distance,
                 "target_stages": target_stages,
                 "level": preset_key,
-                "preset_key": preset_key
+                "preset_key": preset_key,
+                "bgm_warnings": bgm_warnings,
             }
             self.finished.emit(True, "셔틀런 음원이 성공적으로 생성되었습니다.", result_data)
 
@@ -1493,6 +1496,14 @@ class ShuttleRunDialog(QDialog):
             self.generated_result = result_data
             self.generated_result["track_layout"] = self.combo_track_layout.currentData()
             self.status_lbl.setText("✅ 셔틀런 음원 생성 완료!")
+            bgm_warnings = result_data.get("bgm_warnings") or []
+            if bgm_warnings:
+                QMessageBox.warning(
+                    self,
+                    "배경음악(BGM) 로드 경고",
+                    "일부 배경음악 파일을 불러오지 못해 무음으로 처리되었습니다:\n\n• "
+                    + "\n• ".join(bgm_warnings),
+                )
             
             # 사용자에게 로드 및 저장 옵션 제공
             layout_desc = "단일 훈련 트랙 (트랙 2에 신호음+구령 순차 정렬)" if self.combo_track_layout.currentData() == "single" else "트랙 분리 (트랙 2: 신호음, 트랙 3: 구령)"

@@ -6,6 +6,7 @@ Serial Authentication Dialog for TTS Master
 - Visual feedback during verification (Render server communication)
 """
 
+import sys
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QMessageBox, QProgressBar, QApplication
@@ -44,9 +45,11 @@ class SerialAuthDialog(QDialog):
         layout.setContentsMargins(25, 25, 25, 25)
         layout.setSpacing(12)
         
+        ui_font = "Apple SD Gothic Neo" if sys.platform == "darwin" else "Malgun Gothic"
+
         # Title
         title_label = QLabel("AI 마스터 라이선스 인증")
-        title_font = QFont("Apple SD Gothic Neo", 16, QFont.Weight.Bold)
+        title_font = QFont(ui_font, 16, QFont.Weight.Bold)
         title_label.setFont(title_font)
         title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         title_label.setStyleSheet("color: #2c3e50;")
@@ -54,7 +57,7 @@ class SerialAuthDialog(QDialog):
         
         # Subtitle
         desc_label = QLabel("프로그램 사용을 위해 발급받으신 시리얼 번호를 입력해주세요.")
-        desc_label.setFont(QFont("Apple SD Gothic Neo", 11))
+        desc_label.setFont(QFont(ui_font, 11))
         desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         desc_label.setStyleSheet("color: #7f8c8d;")
         layout.addWidget(desc_label)
@@ -94,7 +97,7 @@ class SerialAuthDialog(QDialog):
         # Button bar
         btn_layout = QHBoxLayout()
         self.btn_verify = QPushButton("🔑 시리얼 인증하기")
-        self.btn_verify.setFont(QFont("Apple SD Gothic Neo", 12, QFont.Weight.Bold))
+        self.btn_verify.setFont(QFont(ui_font, 12, QFont.Weight.Bold))
         self.btn_verify.setStyleSheet("""
             QPushButton {
                 background-color: #2980b9;
@@ -113,7 +116,7 @@ class SerialAuthDialog(QDialog):
         self.btn_verify.clicked.connect(self.on_verify_clicked)
         
         self.btn_close = QPushButton("종료")
-        self.btn_close.setFont(QFont("Apple SD Gothic Neo", 12))
+        self.btn_close.setFont(QFont(ui_font, 12))
         self.btn_close.setStyleSheet("""
             QPushButton {
                 background-color: #ecf0f1;

@@ -14,8 +14,17 @@ class ModelInstallerThread(QThread):
     def _check_local_cache(self) -> str | None:
         """Hugging Face 글로벌 캐시에 이미 모델이 설치되어 있는지 즉시 확인"""
         try:
-            # 기본 캐시 경로 (~/.cache/huggingface/hub)
-            cache_dir = os.path.expanduser(os.environ.get("HF_HOME", "~/.cache/huggingface/hub"))
+            # 기본 캐시 경로 (HF_HUB_CACHE -> HF_HOME/hub -> ~/.cache/huggingface/hub)
+            hf_hub_cache = os.environ.get("HF_HUB_CACHE", "").strip()
+            if hf_hub_cache:
+                cache_dir = os.path.expanduser(hf_hub_cache)
+            else:
+                hf_home = os.environ.get("HF_HOME", "").strip()
+                if hf_home:
+                    hf_home_exp = os.path.expanduser(hf_home)
+                    cache_dir = hf_home_exp if os.path.basename(os.path.normpath(hf_home_exp)) == "hub" else os.path.join(hf_home_exp, "hub")
+                else:
+                    cache_dir = os.path.expanduser("~/.cache/huggingface/hub")
             # Hugging Face 저장 폴더 규격: "Qwen/Qwen3-..." -> "models--Qwen--Qwen3-..."
             folder_name = "models--" + self.repo_id.replace("/", "--")
             model_dir = os.path.join(cache_dir, folder_name)
@@ -58,22 +67,12 @@ class ModelInstallerThread(QThread):
             # Windows 심볼릭 링크 권한(WinError 1314) 에러 방지
             os.environ["HF_HUB_DISABLE_SYMLINKS_WARNING"] = "1"
             
-            # 3. 다운로드 실행 (Windows 비관리자 계정 심볼릭 링크 에러 방지)
-            try:
-                model_path = snapshot_download(
-                    repo_id=self.repo_id,
-                    local_files_only=False,
-                    resume_download=True,
-                    local_dir_use_symlinks=False,
-                    max_workers=4
-                )
-            except TypeError:
-                # 구버전 huggingface_hub 호환
-                model_path = snapshot_download(
-                    repo_id=self.repo_id,
-                    local_files_only=False,
-                    max_workers=4
-                )
+            # 3. 다운로드 실행 (최신/구버전 huggingface_hub 호환)
+            model_path = snapshot_download(
+                repo_id=self.repo_id,
+                local_files_only=False,
+                max_workers=4
+            )
             
             self.progress.emit(100)
             self.log.emit("다운로드 완료!")
