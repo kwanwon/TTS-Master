@@ -1,6 +1,6 @@
 {
-  "version": "1.9.26",
-  "release_date": "2026-11-30",
+  "version": "1.9.27",
+  "release_date": "2026-12-03",
   "app_name": "AIMaster_TTS",
-  "description": "Windows 배경음악(MP3/M4A/OGG) 디코딩·내보내기·파일잠금 전면 수정, 로컬 AI 모델 선택 안전 폴백, 저메모리 오토덕킹, 구글링크 및 공통 수련계획표 연동 수정"
+  "description": "준비운동·스트레칭 마법사 전면 재설계 (합기도·음악줄넘기 종목 구분, 6단계 영어 난이도, 다중 패턴 저장, 폴더별 개별 MP3+BGM 생성 및 AI 오류 수정)"
 }

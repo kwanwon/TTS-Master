@@ -1034,72 +1034,210 @@ class AIGenerator:
     def generate_or_refine_warmup_routine(
         self,
         user_prompt: str,
-        lang_mode: str = "mix_kids",
+        lang_mode: str = "en_2",
         document_text: str = "",
         refine_mode: bool = False,
-        existing_movements: list = None
-    ) -> list:
+        existing_movements: list = None,
+        sport_type: str = "hapkido",
+    ) -> dict:
         """
-        Generates or refines a customizable warmup/stretching movement list for WarmupDialog.
+        Generates or refines a customizable warmup/stretching movement routine for WarmupDialog.
+        Supports 6 language tiers (kr, en_1~en_5) and sport modes (hapkido, jump_rope).
+        Returns dict: {"start_cue": str, "end_cue": str, "movements": list[dict]}
         """
-        common_cfg = load_common_settings()
-        common_info = common_cfg.get("common_info", "").strip()
-        english_guide = self._get_easy_conversational_english_guide(lang_mode)
+        from core.warmup_engine import normalize_lang_code, START_CUES, END_CUES, get_default_start_cue
 
-        system_prompt = f"""당신은 무도·체력 체육관의 수석 사범이자 준비운동·스트레칭·체력 코칭 전문가입니다.
-사범님의 요구사항(또는 현재 표에서 수정한 한글 동작 목록)을 바탕으로 준비운동·스트레칭 동작 리스트를 JSON 배열로 생성하세요.
+        lg = normalize_lang_code(lang_mode)
+        common_cfg = load_common_settings()
+        common_info = (common_cfg.get("common_info", "") or common_cfg.get("common_doc_text", "")).strip()
+
+        level_guides = {
+            "kr": (
+                "한국어 전용 모드입니다. 영어 없이 자연스럽고 힘찬 한국어 사범 지도 멘트(instruction_kr)만 작성하세요.\n"
+                "예시: '양손 허리 짚고 목을 위아래로 부드럽게 움직여 줍니다! 시작!'"
+            ),
+            "en_1": (
+                "영어 최하(입문·유치부) 모드입니다. 한국어 동작 설명 뒤에 아주 쉬운 영단어 1~2개만 순수 영문 알파벳으로 붙이세요.\n"
+                "콩글리시 한글 표기('핸즈', '레프트' 등)는 절대 쓰지 마세요!\n"
+                "예시: '목 위아래로 움직이기! Up, down!'"
+            ),
+            "en_2": (
+                "영어 하(초등 저학년) 모드입니다. 한국어 설명 뒤에 아주 짧은 2~4단어 생활 영어 구절을 붙이세요.\n"
+                "예시: '양손 무릎 위에 대고 굽혀펴기! Bend your knees!'"
+            ),
+            "en_3": (
+                "영어 중(초등 고학년) 모드입니다. 한국어 요약 뒤에 쉽고 자연스러운 현장 코칭 영어 문장을 붙이세요.\n"
+                "예시: '목 위아래 스트레칭! Move your neck up and down slowly!'"
+            ),
+            "en_4": (
+                "영어 상(중고등부) 모드입니다. 한국어 없이 쉽고 명확한 100% 원어민 현장 코칭 영어로 작성하세요.\n"
+                "예시: 'Hands on your hips! Look up and down slowly! Ready, go!'"
+            ),
+            "en_5": (
+                "영어 최상(선수·국제반) 모드입니다. 해부학적·스포츠 과학적 포인트가 담긴 전문적인 100% 원어민 코칭 영어로 작성하세요.\n"
+                "예시: 'Controlled cervical flexion and extension—keep shoulders relaxed and lift tall! Ready, go!'"
+            ),
+        }
+        level_guide = level_guides.get(lg, level_guides["en_2"])
+
+        if sport_type == "jump_rope":
+            sport_rule = (
+                "[종목 규칙 - 🪢 음악줄넘기용 특화]:\n"
+                "- 몸풀기(sec1_warmup)는 손목·발목·무릎·어깨 위주로 가볍고 간단하게 구성하세요.\n"
+                "- 점핑잭/버피 같은 고강도 스탠딩 기초체력(sec2_conditioning)은 절대 넣지 마세요.\n"
+                "- 대신 줄넘기 피로 회복과 부상 방지를 위해 종아리·아킬레스건·발등·허벅지·햄스트링·팔뚝 집중 스트레칭(sec3_stretching)을 풍부하게 배치하세요."
+            )
+        else:
+            sport_rule = (
+                "[종목 규칙 - 🥋 합기도용]:\n"
+                "- 필요에 따라 0.수련시작/정렬(sec0_opening), 1.기본몸풀기(sec1_warmup), 2.스탠딩기초체력(sec2_conditioning), 3.기본스트레칭(sec3_stretching)을 균형 있게 구성하세요."
+            )
+
+        system_prompt = f"""당신은 체육관·줄넘기 클럽의 수석 사범이자 준비운동·스트레칭 오디오 대본 전문가입니다.
+사범님의 요구사항(또는 표에서 수정한 한글 동작 목록)을 바탕으로 준비운동 루틴을 JSON 객체로 생성하세요.
 
 [필수 규칙]
-1. 각 동작은 사범님이 현장에서 바로 지도할 수 있도록 자연스러운 한국어 설명(desc_kr)과 **쉽고 자연스러운 현장 생활/운동 영어 설명(desc_en)**을 포함해야 합니다.
-2. '도장', '기립' 단어는 절대 쓰지 마세요.
-3. {english_guide}
-4. 사범님이 기존 표의 한글 동작명(name_kr)이나 한글 설명(desc_kr)을 수정한 뒤 다시 생성(refine_mode)을 요청한 경우, 사범님이 수정한 한글 동작 순서와 구성을 그대로 유지하면서 영어 명칭(name_en)과 한/영 코칭 멘트(desc_kr, desc_en)를 완벽하게 맞춰주세요.
+1. '도장', '기립' 단어는 절대 쓰지 마세요.
+2. {level_guide}
+3. {sport_rule}
+4. refine_mode가 요청되거나 기존 표 목록이 주어진 경우, 사범님이 수정한 한글 동작 순서와 구성을 그대로 유지하면서 선택된 난이도({lg})의 영어 명칭과 멘트를 1:1로 완벽히 맞춰주세요.
+5. count_type은 반드시 다음 중 하나만 사용하세요:
+   "8count_x2", "8count_x4", "forward_back_8count", "cadence_10reps", "reps_3x1", "single_rep_10", "hold_10s", "hold_15s", "hold_30s", "bridge_pattern", "breathing", "cue_only"
+6. section은 반드시 다음 중 하나만 사용하세요:
+   "sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"
+7. JSON 문자열 값 내부에 큰따옴표(")를 중복으로 넣지 마세요.
 
-[반드시 아래 JSON 배열 포맷으로만 응답하세요]
-[
-  {{
-    "name_kr": "동작 한글 이름 (예: 목 돌리기 / 스쿼트 점프)",
-    "name_en": "쉬운 현장 영어 이름 (예: Neck Circles / Squat Jumps)",
-    "desc_kr": "사범님의 자연스러운 한글 동작 지도 멘트 (예: 양손 허리 짚고 목을 천천히 크게 돌려주세요)",
-    "desc_en": "쉽고 자연스러운 현장 생활 영어 코칭 멘트 (예: Hands on your hips! Roll your neck nice and slow!)",
-    "type": "8beat 또는 hold (구령에 맞춰 움직이면 8beat, 정지 스트레칭이면 hold)",
-    "sets": 2,
-    "hold_sec": 10
-  }}
-]"""
+[반드시 아래 JSON 객체 포맷으로만 응답하세요]
+{{
+  "start_cue": "전체 시작 안내 멘트 (선택된 언어 난이도 반영)",
+  "end_cue": "전체 종료 마무리 멘트 (선택된 언어 난이도 반영)",
+  "movements": [
+    {{
+      "section": "sec1_warmup",
+      "name_kr": "동작 한글 이름",
+      "name_en": "English Exercise Name",
+      "instruction_kr": "한국어 사범 멘트",
+      "instruction_lang": "선택된 난이도({lg})에 딱 맞춘 실제 사범 구령 멘트",
+      "short_cue": "명칭만 빠르게 진행할 때의 짧은 구령",
+      "count_type": "8count_x2",
+      "default_duration_sec": 16
+    }}
+  ]
+}}"""
 
-        user_msg = f"[사범님 준비운동 요구사항]: {user_prompt.strip() if user_prompt else '아래 동작 목록 기반 완성'}\n"
-        if existing_movements:
-            user_msg += f"\n[현재 표에 입력/수정된 준비운동 동작 목록 (한글 수정사항 최우선 반영)]:\n{json.dumps(existing_movements, ensure_ascii=False, indent=2)}\n"
+        user_msg = f"[종목]: {'음악줄넘기용' if sport_type == 'jump_rope' else '합기도용'}\n"
+        user_msg += f"[요구사항]: {user_prompt.strip() if user_prompt else '아래 동작 목록 기반 완성'}\n"
+        if refine_mode and existing_movements:
+            simplified = [
+                {
+                    "section": m.get("section", "sec1_warmup"),
+                    "name_kr": m.get("name_kr", ""),
+                    "instruction_kr": m.get("instruction_kr", ""),
+                    "count_type": m.get("count_type", "8count_x2"),
+                }
+                for m in existing_movements
+            ]
+            user_msg += f"\n[현재 표에 입력/수정된 동작 목록 (한글 내용 최우선 유지)]:\n{json.dumps(simplified, ensure_ascii=False, indent=2)}\n"
         if document_text.strip():
             user_msg += f"\n[참고 수련계획표/링크 문서]:\n{document_text[:3000]}\n"
         elif common_info:
             user_msg += f"\n[공통 설정 수련계획표]:\n{common_info[:2000]}\n"
 
-        raw_resp = self._call_llm(system_prompt, user_msg, max_tokens=1800, temperature=0.45)
+        raw_resp = self._call_llm(
+            system_prompt,
+            user_msg,
+            max_tokens=2200,
+            temperature=0.45,
+            response_format={"type": "json_object"},
+        )
+
         cleaned = re.sub(r"^```(?:json)?\s*", "", raw_resp.strip(), flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned.strip())
-        s_idx, e_idx = cleaned.find("["), cleaned.rfind("]")
-        if s_idx != -1 and e_idx != -1:
-            cleaned = cleaned[s_idx:e_idx + 1]
-        items = json.loads(cleaned)
-        result = []
-        for idx, it in enumerate(items, 1):
-            t_val = it.get("type", "8beat")
-            if t_val not in ("8beat", "hold"):
-                t_val = "8beat"
-            result.append({
+
+        parsed_obj = {}
+        items = []
+        if cleaned.lstrip().startswith("["):
+            s_idx, e_idx = cleaned.find("["), cleaned.rfind("]")
+            if s_idx != -1 and e_idx != -1:
+                items = json.loads(cleaned[s_idx:e_idx + 1], strict=False)
+        else:
+            parsed_obj = self.robust_json_loads(cleaned)
+            items = parsed_obj.get("movements", [])
+            if not items and "[" in cleaned and "]" in cleaned:
+                s_idx, e_idx = cleaned.find("["), cleaned.rfind("]")
+                try:
+                    items = json.loads(cleaned[s_idx:e_idx + 1], strict=False)
+                except Exception:
+                    items = []
+
+        valid_sections = {"sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"}
+        valid_counts = {
+            "8count_x2", "8count_x4", "forward_back_8count", "cadence_10reps",
+            "reps_3x1", "single_rep_10", "hold_10s", "hold_15s", "hold_30s",
+            "bridge_pattern", "breathing", "cue_only",
+        }
+
+        normalized_moves = []
+        for idx, it in enumerate(items or [], 1):
+            if not isinstance(it, dict):
+                continue
+            sec = str(it.get("section", "sec1_warmup")).strip()
+            if sec not in valid_sections:
+                sec = "sec1_warmup"
+            ctype = str(it.get("count_type") or it.get("type") or "8count_x2").strip()
+            if ctype == "8beat":
+                ctype = "8count_x2"
+            elif ctype == "hold":
+                ctype = "hold_10s"
+            if ctype not in valid_counts:
+                ctype = "8count_x2"
+
+            name_kr = str(it.get("name_kr") or f"동작 {idx}").strip()
+            name_en = str(it.get("name_en") or f"Exercise {idx}").strip()
+            inst_kr = str(it.get("instruction_kr") or it.get("desc_kr") or f"{name_kr} 시작!").strip()
+            inst_lang = str(
+                it.get("instruction_lang")
+                or it.get(f"instruction_{lg}")
+                or it.get("instruction_en")
+                or it.get("desc_en")
+                or inst_kr
+            ).strip()
+            short_cue = str(it.get("short_cue") or f"{name_kr}!").strip()
+
+            mov = {
                 "id": f"ai_warmup_{idx}",
+                "section": sec,
+                "sports": [sport_type],
                 "enabled": True,
-                "name_kr": str(it.get("name_kr", f"동작 {idx}")).strip(),
-                "name_en": str(it.get("name_en", f"Exercise {idx}")).strip(),
-                "desc_kr": str(it.get("desc_kr", "")).strip(),
-                "desc_en": str(it.get("desc_en", "")).strip(),
-                "type": t_val,
-                "sets": int(it.get("sets", 2) or 2),
-                "hold_sec": int(it.get("hold_sec", 10) or 10),
-            })
-        return result
+                "name_kr": name_kr,
+                "name_en": name_en,
+                "instruction_kr": inst_kr,
+                "instruction_en_1": inst_lang if lg == "en_1" else f"{inst_kr} {name_en}!",
+                "instruction_en_2": inst_lang if lg == "en_2" else f"{inst_kr} {name_en}!",
+                "instruction_en_3": inst_lang if lg == "en_3" else f"{inst_kr} {name_en}!",
+                "instruction_en_4": inst_lang if lg == "en_4" else name_en,
+                "instruction_en_5": inst_lang if lg == "en_5" else name_en,
+                "short_cue_kr": f"{name_kr}, 시작!",
+                "short_cue_en_1": short_cue if lg == "en_1" else f"{name_kr}! {name_en}!",
+                "short_cue_en_2": short_cue if lg == "en_2" else f"{name_kr}! {name_en}!",
+                "short_cue_en_3": short_cue if lg == "en_3" else f"{name_kr}! {name_en}!",
+                "short_cue_en_4": short_cue if lg == "en_4" else f"{name_en}, go!",
+                "short_cue_en_5": short_cue if lg == "en_5" else f"{name_en}, begin!",
+                "count_type": ctype,
+                "default_duration_sec": float(it.get("default_duration_sec") or 16.0),
+                "wait_after_sec": float(it.get("wait_after_sec") or 0.0),
+            }
+            mov[f"instruction_{lg}"] = inst_lang
+            mov[f"short_cue_{lg}"] = short_cue
+            normalized_moves.append(mov)
+
+        start_cue = str(parsed_obj.get("start_cue", "")).strip() or get_default_start_cue(sport_type, lg)
+        end_cue = str(parsed_obj.get("end_cue", "")).strip() or END_CUES.get(lg, END_CUES["kr"])[0]
+        return {
+            "start_cue": start_cue,
+            "end_cue": end_cue,
+            "movements": normalized_moves,
+        }
 
     @staticmethod
     def detect_target_platform(prompt_text: str) -> str:
