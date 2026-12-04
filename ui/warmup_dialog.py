@@ -39,12 +39,15 @@ from core.warmup_engine import (
     LANGUAGE_LEVELS,
     WARMUP_SECTIONS,
     COUNT_TYPE_LABELS,
+    LEGACY_COUNT_TYPE_MAP,
+    BODY_GROUP_LABELS,
     MASTER_MOVEMENTS,
     ROUTINE_PRESETS,
     START_CUES,
     END_CUES,
     normalize_lang_code,
     get_default_start_cue,
+    get_english_speech_rate,
 )
 from core.shuttle_run_engine import ShuttleRunEngine
 from core.ai_generator import (
@@ -64,12 +67,17 @@ def vol_pct_to_db(pct: int) -> float:
     return round(20.0 * math.log10(pct / 100.0), 2)
 
 
-def trim_audio_silence(seg: AudioSegment, threshold: float = -52.0) -> AudioSegment:
+def trim_audio_silence(
+    seg: AudioSegment,
+    threshold: float = -52.0,
+    lead_pad_ms: int = 150,
+    trail_pad_ms: int = 250,
+) -> AudioSegment:
     try:
         lead = detect_leading_silence(seg, silence_threshold=threshold)
         trail = detect_leading_silence(seg.reverse(), silence_threshold=threshold)
-        safe_lead = max(0, lead - 150)
-        safe_trail = max(0, trail - 250)
+        safe_lead = max(0, lead - lead_pad_ms)
+        safe_trail = max(0, trail - trail_pad_ms)
         end_idx = max(safe_lead + 80, len(seg) - safe_trail)
         trimmed = seg[safe_lead:end_idx]
         return trimmed if len(trimmed) >= 80 else seg
@@ -104,19 +112,29 @@ class WarmupSynthThread(QThread):
         self.bgm_paths = list(bgm_paths or [])
         self.tts_engine = tts_engine
 
-    async def _synth_single_edge(self, text: str, voice: str, out_wav: str, rate: str = "+5%") -> bool:
+    async def _synth_single_edge(
+        self,
+        text: str,
+        voice: str,
+        out_wav: str,
+        rate: str = "+0%",
+        tight_trim: bool = False,
+    ) -> bool:
+        tts_text = re.sub(r"\.{2,}", ", ", (text or "").strip())
         tmp_mp3 = out_wav.replace(".wav", f"_{uuid.uuid4().hex[:5]}.mp3")
+        lead_pad = 20 if tight_trim else 120
+        trail_pad = 35 if tight_trim else 200
         for attempt in range(3):
             try:
-                comm = edge_tts.Communicate(text, voice, rate=rate)
+                comm = edge_tts.Communicate(tts_text, voice, rate=rate)
                 await comm.save(tmp_mp3)
                 if os.path.exists(tmp_mp3) and os.path.getsize(tmp_mp3) > 100:
                     seg = AudioSegment.from_file(tmp_mp3)
-                    trimmed = trim_audio_silence(seg)
+                    trimmed = trim_audio_silence(seg, lead_pad_ms=lead_pad, trail_pad_ms=trail_pad)
                     trimmed.export(out_wav, format="wav")
                     return True
             except Exception as e_wtts:
-                print(f"[Warmup] Edge-TTS attempt {attempt + 1}/3 fail for '{text}': {e_wtts}")
+                print(f"[Warmup] Edge-TTS attempt {attempt + 1}/3 fail for '{tts_text}': {e_wtts}")
                 if attempt < 2:
                     await asyncio.sleep(0.35 * (attempt + 1))
             finally:
@@ -130,7 +148,7 @@ class WarmupSynthThread(QThread):
         if sys.platform == "win32":
             try:
                 import subprocess
-                safe_txt = text.replace("'", " ").replace('"', " ")
+                safe_txt = tts_text.replace("'", " ").replace('"', " ")
                 ps_cmd = (
                     "Add-Type -AssemblyName System.Speech; "
                     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -157,21 +175,36 @@ class WarmupSynthThread(QThread):
         lang: str,
         ko_voice: str,
         en_voice: str,
+        rate: str = "+0%",
+        tight_trim: bool = False,
+        force_en: bool = False,
+        en_rate: Optional[str] = None,
     ) -> bool:
         clean_txt = (text or "").strip()
         if not clean_txt:
             return False
 
+        eff_en_rate = en_rate if en_rate is not None else rate
+
+        if force_en:
+            return await self._synth_single_edge(
+                clean_txt, en_voice, out_wav, rate=eff_en_rate, tight_trim=tight_trim
+            )
+
         # 한국어 전용이거나 영어 전용(상/최상)이면 단일 화자로 합성
         if lang == "kr" or not re.search(r"[A-Za-z]{2,}", clean_txt):
-            return await self._synth_single_edge(clean_txt, ko_voice, out_wav)
-        if lang in ("en_4", "en_5") or not re.search(r"[\uAC00-\uD7A3]", clean_txt):
-            return await self._synth_single_edge(clean_txt, en_voice, out_wav)
+            return await self._synth_single_edge(
+                clean_txt, ko_voice, out_wav, rate=rate, tight_trim=tight_trim
+            )
+        if lang in ("en_4", "en_5", "en_6") or not re.search(r"[\uAC00-\uD7A3]", clean_txt):
+            return await self._synth_single_edge(
+                clean_txt, en_voice, out_wav, rate=eff_en_rate, tight_trim=tight_trim
+            )
 
-        # 한/영 혼합(최하/하/중): 한국어 구간과 영문 구간을 분리하여 각각 네이티브 화자로 합성
+        # 한/영 혼합(최하/하/중): 한국어는 정속, 영어는 난이도별 본토 발음 속도(en_rate)로 분리 합성
         parts = self._EN_SPLIT_RE.split(clean_txt)
         segments: List[AudioSegment] = []
-        gap = AudioSegment.silent(duration=65)
+        gap = AudioSegment.silent(duration=55)
 
         for part in parts:
             p_str = part.strip()
@@ -181,9 +214,12 @@ class WarmupSynthThread(QThread):
                 continue
             is_en_chunk = bool(re.search(r"[A-Za-z]{2,}", p_str)) and not bool(re.search(r"[\uAC00-\uD7A3]", p_str))
             target_voice = en_voice if is_en_chunk else ko_voice
+            target_rate = eff_en_rate if is_en_chunk else rate
             tmp_part_wav = os.path.join("projects", "temp_tts", f"wp_part_{uuid.uuid4().hex[:8]}.wav")
             try:
-                ok = await self._synth_single_edge(p_str, target_voice, tmp_part_wav)
+                ok = await self._synth_single_edge(
+                    p_str, target_voice, tmp_part_wav, rate=target_rate, tight_trim=tight_trim
+                )
                 if ok and os.path.exists(tmp_part_wav):
                     seg = AudioSegment.from_file(tmp_part_wav)
                     segments.append(seg.set_frame_rate(24000).set_channels(1).set_sample_width(2))
@@ -195,7 +231,9 @@ class WarmupSynthThread(QThread):
                         pass
 
         if not segments:
-            return await self._synth_single_edge(clean_txt, ko_voice, out_wav)
+            return await self._synth_single_edge(
+                clean_txt, ko_voice, out_wav, rate=rate, tight_trim=tight_trim
+            )
 
         combined = segments[0]
         for s in segments[1:]:
@@ -236,8 +274,9 @@ class WarmupSynthThread(QThread):
 
             os.makedirs(os.path.join("projects", "temp_tts"), exist_ok=True)
             voice_cache: Dict[str, str] = {}
-            voice_events = [ev for ev in events if ev["type"] in ("voice", "count")]
+            voice_events = [ev for ev in events if ev["type"] in ("voice", "count", "next_voice", "go_cue")]
             total_voice_count = len(voice_events)
+            tier_en_rate = get_english_speech_rate(lang)
 
             self.progress.emit(10, f"음성 멘트 및 구령 합성 중... (총 {total_voice_count}개 구간)")
 
@@ -246,14 +285,55 @@ class WarmupSynthThread(QThread):
                 if not raw_text:
                     continue
 
-                cache_key = f"{lang}_{ko_voice}_{en_voice}_{raw_text}"
+                ev_type = ev.get("type", "voice")
+                force_en = bool(ev.get("force_en", False))
+                if ev_type == "next_voice":
+                    ko_rate = "+5%"
+                    ev_en_rate = "+5%"
+                    tight_trim = True
+                    force_en = True
+                elif ev_type == "go_cue":
+                    ko_rate = "+5%"
+                    ev_en_rate = "+5%"
+                    tight_trim = True
+                elif ev_type == "count":
+                    spd = ev.get("count_speed", "normal")
+                    if spd == "ultra_fast":
+                        cnt_rate = "+32%"
+                    elif spd == "fast":
+                        cnt_rate = "+20%"
+                    elif spd == "normal":
+                        cnt_rate = "+10%"
+                    else:
+                        cnt_rate = "+0%"
+                    ko_rate = cnt_rate
+                    ev_en_rate = cnt_rate
+                    tight_trim = True
+                else:
+                    ko_rate = "+0%"
+                    ev_en_rate = tier_en_rate
+                    tight_trim = False
+
+                cache_key = f"{lang}_{ko_voice}_{en_voice}_{ko_rate}_{ev_en_rate}_{tight_trim}_{force_en}_{raw_text}"
                 if cache_key in voice_cache and os.path.exists(voice_cache[cache_key]):
                     ev["sound_file"] = voice_cache[cache_key]
                 else:
                     v_path = os.path.join(
                         "projects", "temp_tts", f"warmup_{abs(hash(cache_key))}_{idx}_{uuid.uuid4().hex[:4]}.wav"
                     )
-                    asyncio.run(self._synth_bilingual_text(raw_text, v_path, lang, ko_voice, en_voice))
+                    asyncio.run(
+                        self._synth_bilingual_text(
+                            raw_text,
+                            v_path,
+                            lang,
+                            ko_voice,
+                            en_voice,
+                            rate=ko_rate,
+                            tight_trim=tight_trim,
+                            force_en=force_en,
+                            en_rate=ev_en_rate,
+                        )
+                    )
                     voice_cache[cache_key] = v_path
                     ev["sound_file"] = v_path
 
@@ -346,7 +426,11 @@ class WarmupSynthThread(QThread):
                     continue
                 try:
                     clip_seg = AudioSegment.from_file(f_path)
-                    target_db = voice_vol_db if ev["type"] in ("voice", "count") else sig_vol_db
+                    target_db = (
+                        voice_vol_db
+                        if ev["type"] in ("voice", "count", "next_voice", "go_cue")
+                        else sig_vol_db
+                    )
                     if target_db != 0:
                         clip_seg = clip_seg + target_db
                     ins_ms = int(ev["time"] * 1000)
@@ -382,7 +466,7 @@ class WarmupSynthThread(QThread):
                         "text": ev["text"],
                         "file": f_path,
                         "time": ev["time"],
-                        "track": 1 if ev["type"] in ("bell", "beep", "whistle") else 2,
+                        "track": 1 if ev["type"] in ("bell", "beep", "whistle", "next_voice") else 2,
                         "duration": ev.get("duration", 1.0),
                     })
 
@@ -426,6 +510,8 @@ class WarmupSynthThread(QThread):
         groups: List[Dict[str, Any]] = []
         group_map: Dict[str, Dict[str, Any]] = {}
         for ev in events:
+            if ev.get("type") == "next_voice":
+                continue
             mid = ev.get("movement_id", "")
             if not mid or mid in ("__start__", "__end__"):
                 continue
@@ -510,7 +596,7 @@ class WarmupSynthThread(QThread):
                     continue
                 try:
                     seg = AudioSegment.from_file(fp)
-                    t_db = voice_vol_db if ev["type"] in ("voice", "count") else sig_vol_db
+                    t_db = voice_vol_db if ev["type"] in ("voice", "count", "next_voice", "go_cue") else sig_vol_db
                     if t_db != 0:
                         seg = seg + t_db
                     ins_ms = int(ev["time"] * 1000)
@@ -584,6 +670,253 @@ class AIWarmupWorker(QThread):
             self.failed.emit(str(e))
 
 
+class SingleMoveTranslateWorker(QThread):
+    """단일 동작의 수정된 한글 명칭/멘트를 선택된 영어 난이도(en_1~en_6)에 맞춰 AI 변환."""
+
+    finished_ok = pyqtSignal(dict)
+    failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        name_kr: str,
+        instruction_kr: str,
+        short_cue_kr: str,
+        lang_mode: str,
+        sport_type: str = "hapkido",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.name_kr = name_kr
+        self.instruction_kr = instruction_kr
+        self.short_cue_kr = short_cue_kr
+        self.lang_mode = lang_mode
+        self.sport_type = sport_type
+
+    def run(self):
+        try:
+            gen = AIGenerator()
+            res = gen.translate_single_warmup_movement(
+                name_kr=self.name_kr,
+                instruction_kr=self.instruction_kr,
+                short_cue_kr=self.short_cue_kr,
+                lang_mode=self.lang_mode,
+                sport_type=self.sport_type,
+            )
+            self.finished_ok.emit(res)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class MovementEditDialog(QDialog):
+    """개별 동작의 한글·영어 명칭, 지도 멘트, 짧은 구령, 대분류, 구령 박자를 한 번에 편집하는 창."""
+
+    def __init__(
+        self,
+        mov: Dict[str, Any],
+        current_lang: str = "en_2",
+        sport_type: str = "hapkido",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self._mov = copy.deepcopy(mov)
+        self._sport_type = sport_type
+        self._en_tiers = ["en_1", "en_2", "en_3", "en_4", "en_5", "en_6"]
+        norm_lang = normalize_lang_code(current_lang)
+        self._active_tier = norm_lang if norm_lang in self._en_tiers else "en_2"
+
+        self.setWindowTitle("✏️ 동작 상세 편집 (한글 · 영어 · 구령 박자)")
+        self.resize(620, 560)
+        self._init_ui()
+        self._load_tier_fields(self._active_tier)
+
+    def _init_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(8)
+
+        # ── 기본 정보 (명칭, 섹션, 대분류, 구령 방식) ──
+        grp_meta = QGroupBox("1. 동작 명칭 및 분류·구령 방식")
+        grid = QGridLayout(grp_meta)
+
+        grid.addWidget(QLabel("<b>동작 명칭 (한글):</b>"), 0, 0)
+        self.ed_name_kr = QLineEdit(self._mov.get("name_kr", ""))
+        bind_hangul_composer(self.ed_name_kr)
+        grid.addWidget(self.ed_name_kr, 0, 1)
+
+        grid.addWidget(QLabel("<b>동작 명칭 (영문):</b>"), 1, 0)
+        self.ed_name_en = QLineEdit(self._mov.get("name_en", ""))
+        grid.addWidget(self.ed_name_en, 1, 1)
+
+        grid.addWidget(QLabel("<b>코스(단계):</b>"), 2, 0)
+        self.combo_sec = QComboBox()
+        for sk in ("sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"):
+            self.combo_sec.addItem(WARMUP_SECTIONS[sk]["title"], sk)
+        sec_idx = self.combo_sec.findData(self._mov.get("section", "sec1_warmup"))
+        if sec_idx >= 0:
+            self.combo_sec.setCurrentIndex(sec_idx)
+        grid.addWidget(self.combo_sec, 2, 1)
+
+        grid.addWidget(QLabel("<b>동작 대분류 (Next 기준):</b>"), 3, 0)
+        self.combo_body_group = QComboBox()
+        for gk, glabel in BODY_GROUP_LABELS.items():
+            self.combo_body_group.addItem(glabel, gk)
+        bg_idx = self.combo_body_group.findData(self._mov.get("body_group", "general"))
+        if bg_idx >= 0:
+            self.combo_body_group.setCurrentIndex(bg_idx)
+        grid.addWidget(self.combo_body_group, 3, 1)
+
+        grid.addWidget(QLabel("<b>구령 박자:</b>"), 4, 0)
+        self.combo_count = QComboBox()
+        for ck, clabel in COUNT_TYPE_LABELS.items():
+            self.combo_count.addItem(clabel, ck)
+        ct_idx = self.combo_count.findData(self._mov.get("count_type", "8count_x2"))
+        if ct_idx >= 0:
+            self.combo_count.setCurrentIndex(ct_idx)
+        grid.addWidget(self.combo_count, 4, 1)
+
+        layout.addWidget(grp_meta)
+
+        # ── 한국어 멘트 ──
+        grp_kr = QGroupBox("2. 🇰🇷 한국어 지시어 (지도 멘트 · 짧은 구령)")
+        l_kr = QGridLayout(grp_kr)
+        l_kr.addWidget(QLabel("자세 설명 멘트:"), 0, 0)
+        self.ed_inst_kr = QLineEdit(self._mov.get("instruction_kr", ""))
+        bind_hangul_composer(self.ed_inst_kr)
+        l_kr.addWidget(self.ed_inst_kr, 0, 1)
+
+        l_kr.addWidget(QLabel("명칭만 짧은 구령:"), 1, 0)
+        self.ed_short_kr = QLineEdit(self._mov.get("short_cue_kr", ""))
+        bind_hangul_composer(self.ed_short_kr)
+        l_kr.addWidget(self.ed_short_kr, 1, 1)
+        layout.addWidget(grp_kr)
+
+        # ── 영어 난이도별 멘트 + 단일 AI 맞추기 버튼 ──
+        grp_en = QGroupBox("3. 🌍 영어 난이도별 지시어 수정 & AI 자동 맞추기")
+        l_en = QVBoxLayout(grp_en)
+
+        row_tier = QHBoxLayout()
+        row_tier.addWidget(QLabel("<b>편집할 영어 단계:</b>"))
+        self.combo_tier = QComboBox()
+        for tk in self._en_tiers:
+            self.combo_tier.addItem(LANGUAGE_LEVELS[tk]["label"], tk)
+        t_idx = self.combo_tier.findData(self._active_tier)
+        if t_idx >= 0:
+            self.combo_tier.setCurrentIndex(t_idx)
+        self.combo_tier.currentIndexChanged.connect(self._on_tier_changed)
+        row_tier.addWidget(self.combo_tier, 1)
+
+        self.btn_ai_single = QPushButton("🤖 수정한 한글로 영어 맞추기 (이 동작만)")
+        self.btn_ai_single.setStyleSheet(
+            "background-color: #0284c7; color: white; font-weight: bold; padding: 6px 10px; border-radius: 5px;"
+        )
+        self.btn_ai_single.clicked.connect(self._on_ai_match_single)
+        row_tier.addWidget(self.btn_ai_single)
+        l_en.addLayout(row_tier)
+
+        grid_en = QGridLayout()
+        grid_en.addWidget(QLabel("자세 설명 멘트:"), 0, 0)
+        self.ed_inst_en = QLineEdit()
+        bind_hangul_composer(self.ed_inst_en)
+        grid_en.addWidget(self.ed_inst_en, 0, 1)
+
+        grid_en.addWidget(QLabel("명칭만 짧은 구령:"), 1, 0)
+        self.ed_short_en = QLineEdit()
+        bind_hangul_composer(self.ed_short_en)
+        grid_en.addWidget(self.ed_short_en, 1, 1)
+        l_en.addLayout(grid_en)
+
+        layout.addWidget(grp_en)
+
+        self.lbl_edit_status = QLabel("수정 후 [적용]을 누르면 표와 자동저장 설정에 바로 반영됩니다.")
+        self.lbl_edit_status.setStyleSheet("color: #475569; font-size: 12px;")
+        layout.addWidget(self.lbl_edit_status)
+
+        # ── 확인 / 취소 버튼 ──
+        row_btn = QHBoxLayout()
+        row_btn.addStretch()
+        btn_ok = QPushButton("✅ 적용")
+        btn_ok.setStyleSheet(
+            "background-color: #16a34a; color: white; font-weight: bold; padding: 8px 18px; border-radius: 6px;"
+        )
+        btn_ok.clicked.connect(self._on_accept)
+        btn_cancel = QPushButton("취소")
+        btn_cancel.setStyleSheet("padding: 8px 16px;")
+        btn_cancel.clicked.connect(self.reject)
+        row_btn.addWidget(btn_ok)
+        row_btn.addWidget(btn_cancel)
+        layout.addLayout(row_btn)
+
+    def _save_active_tier_to_buffer(self):
+        self._mov[f"instruction_{self._active_tier}"] = self.ed_inst_en.text().strip()
+        self._mov[f"short_cue_{self._active_tier}"] = self.ed_short_en.text().strip()
+
+    def _load_tier_fields(self, tier_key: str):
+        self._active_tier = tier_key
+        self.ed_inst_en.setText(self._mov.get(f"instruction_{tier_key}", ""))
+        self.ed_short_en.setText(self._mov.get(f"short_cue_{tier_key}", ""))
+
+    def _on_tier_changed(self):
+        self._save_active_tier_to_buffer()
+        new_tier = self.combo_tier.currentData() or "en_2"
+        self._load_tier_fields(new_tier)
+
+    def _on_ai_match_single(self):
+        name_kr = self.ed_name_kr.text().strip()
+        inst_kr = self.ed_inst_kr.text().strip()
+        short_kr = self.ed_short_kr.text().strip()
+        if not name_kr and not inst_kr:
+            QMessageBox.information(self, "안내", "먼저 동작 명칭(한글)이나 한글 멘트를 입력해 주세요.")
+            return
+
+        tier = self.combo_tier.currentData() or self._active_tier
+        self.btn_ai_single.setEnabled(False)
+        self.btn_ai_single.setText("⏳ AI 변환 중...")
+        self.lbl_edit_status.setText(f"🤖 '{name_kr}' 한글 내용을 {LANGUAGE_LEVELS[tier]['label']} 영어 지시어로 변환 중...")
+
+        self._worker = SingleMoveTranslateWorker(
+            name_kr=name_kr,
+            instruction_kr=inst_kr or name_kr,
+            short_cue_kr=short_kr or name_kr,
+            lang_mode=tier,
+            sport_type=self._sport_type,
+            parent=self,
+        )
+        self._worker.finished_ok.connect(self._on_ai_single_ok)
+        self._worker.failed.connect(self._on_ai_single_fail)
+        self._worker.start()
+
+    def _on_ai_single_ok(self, res: dict):
+        self.btn_ai_single.setEnabled(True)
+        self.btn_ai_single.setText("🤖 수정한 한글로 영어 맞추기 (이 동작만)")
+        if res.get("name_en"):
+            self.ed_name_en.setText(res["name_en"])
+        if res.get("instruction"):
+            self.ed_inst_en.setText(res["instruction"])
+        if res.get("short_cue"):
+            self.ed_short_en.setText(res["short_cue"])
+        self._save_active_tier_to_buffer()
+        self.lbl_edit_status.setText("✅ 수정된 한글에 맞춰 영문 명칭·구령이 자동 갱신되었습니다.")
+
+    def _on_ai_single_fail(self, err: str):
+        self.btn_ai_single.setEnabled(True)
+        self.btn_ai_single.setText("🤖 수정한 한글로 영어 맞추기 (이 동작만)")
+        self.lbl_edit_status.setText(f"⚠️ AI 변환 실패: {err}")
+        QMessageBox.warning(self, "AI 변환 오류", f"영어 지시어 변환 중 오류가 발생했습니다:\n{err}")
+
+    def _on_accept(self):
+        self._save_active_tier_to_buffer()
+        self._mov["name_kr"] = self.ed_name_kr.text().strip() or self._mov.get("name_kr", "")
+        self._mov["name_en"] = self.ed_name_en.text().strip() or self._mov.get("name_en", "")
+        self._mov["section"] = self.combo_sec.currentData() or self._mov.get("section", "sec1_warmup")
+        self._mov["body_group"] = self.combo_body_group.currentData() or self._mov.get("body_group", "general")
+        self._mov["count_type"] = self.combo_count.currentData() or self._mov.get("count_type", "8count_x2")
+        self._mov["instruction_kr"] = self.ed_inst_kr.text().strip()
+        self._mov["short_cue_kr"] = self.ed_short_kr.text().strip()
+        self.accept()
+
+    def get_updated_movement(self) -> Dict[str, Any]:
+        return copy.deepcopy(self._mov)
+
+
 class WarmupDialog(QDialog):
     """
     준비운동·스트레칭 통합 마법사
@@ -611,6 +944,10 @@ class WarmupDialog(QDialog):
         self.bgm_paths: List[str] = []
         self.generated_result: Optional[Dict[str, Any]] = None
         self.current_movements: List[Dict[str, Any]] = []
+        self._active_pattern_name: str = ""
+        self._initializing: bool = True
+        self._preview_wav_path: str = ""
+        self._preview_thread: Optional[WarmupSynthThread] = None
 
         self.init_ui()
         self.apply_sport_mode("hapkido", load_default_preset=True)
@@ -624,6 +961,12 @@ class WarmupDialog(QDialog):
             self.btn_toggle_detail.setChecked(True)
             self._on_toggle_detail(True)
             self.txt_ai_warmup_prompt.setPlainText(self._initial_prompt.strip())
+        else:
+            saved_auto = self.pattern_manager.load_autosave()
+            if saved_auto:
+                self._apply_loaded_pattern_dict(saved_auto, is_autosave=True)
+                self.lbl_status.setText("💾 마지막 수정 설정이 자동 복원되었습니다.")
+        self._initializing = False
 
     # ------------------------------------------------------------------
     # UI 구성
@@ -676,10 +1019,18 @@ class WarmupDialog(QDialog):
         )
         self.btn_delete_pattern.clicked.connect(self._on_delete_pattern)
 
+        self.btn_reset_default = QPushButton("🔄 기본 초기화")
+        self.btn_reset_default.setToolTip("자동 저장된 수정을 비우고 기본 권장 코스로 되돌립니다.")
+        self.btn_reset_default.setStyleSheet(
+            "background-color: #475569; color: white; font-weight: bold; padding: 5px 8px; border-radius: 5px;"
+        )
+        self.btn_reset_default.clicked.connect(self._on_reset_to_default)
+
         top_layout.addWidget(lbl_pat)
         top_layout.addWidget(self.combo_patterns, 1)
         top_layout.addWidget(self.btn_save_pattern)
         top_layout.addWidget(self.btn_delete_pattern)
+        top_layout.addWidget(self.btn_reset_default)
         main_layout.addWidget(top_frame)
 
         # ── 메인 스크롤 영역 ──
@@ -721,9 +1072,9 @@ class WarmupDialog(QDialog):
         content_layout.addWidget(grp_course)
 
         # ================================================================
-        # [기본 간단 설정 2] 영어 난이도 5단계 + 한국어 전용 (총 6단계)
+        # [기본 간단 설정 2] 영어 난이도 6단계 + 한국어 전용 (총 7단계)
         # ================================================================
-        grp_lang = QGroupBox("2. 🌍 구령 언어 & 영어 난이도 (최하 ~ 최상)")
+        grp_lang = QGroupBox("2. 🌍 구령 언어 & 영어 난이도 (최하 ~ 최상 6단계)")
         grp_lang.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_lang = QVBoxLayout(grp_lang)
 
@@ -731,19 +1082,37 @@ class WarmupDialog(QDialog):
         self.lang_radios: Dict[str, QRadioButton] = {}
         self.lang_group = QButtonGroup(self)
 
-        lang_keys = ["kr", "en_1", "en_2", "en_3", "en_4", "en_5"]
-        for idx, lk in enumerate(lang_keys):
+        row0_keys = ["kr", "en_1", "en_2", "en_3"]
+        row1_keys = ["en_4", "en_5", "en_6"]
+        for col, lk in enumerate(row0_keys):
             info = LANGUAGE_LEVELS[lk]
             rb = QRadioButton(info["label"])
             rb.setStyleSheet("font-size: 12px; font-weight: bold;")
             rb.setToolTip(info["desc"])
             self.lang_radios[lk] = rb
-            self.lang_group.addButton(rb, idx)
-            grid_lang.addWidget(rb, idx // 3, idx % 3)
+            self.lang_group.addButton(rb, col)
+            grid_lang.addWidget(rb, 0, col)
+        for col, lk in enumerate(row1_keys):
+            info = LANGUAGE_LEVELS[lk]
+            rb = QRadioButton(info["label"])
+            rb.setStyleSheet("font-size: 12px; font-weight: bold;")
+            rb.setToolTip(info["desc"])
+            self.lang_radios[lk] = rb
+            self.lang_group.addButton(rb, 4 + col)
+            grid_lang.addWidget(rb, 1, col)
 
         self.lang_radios["en_2"].setChecked(True)
         self.lang_group.buttonClicked.connect(self.on_language_changed)
         l_lang.addLayout(grid_lang)
+
+        row_lang_order = QHBoxLayout()
+        row_lang_order.addWidget(QLabel("<b>🔄 지시어 순서 (영어+한글 모드):</b>"))
+        self.combo_lang_order = QComboBox()
+        self.combo_lang_order.addItem("🇺🇸 영어 먼저 ➔ 🇰🇷 한국어 지시 (영어 듣고 한글에 동작 · 추천)", "en_first")
+        self.combo_lang_order.addItem("🇰🇷 한국어 먼저 ➔ 🇺🇸 영어", "kr_first")
+        self.combo_lang_order.currentIndexChanged.connect(self._on_lang_order_changed)
+        row_lang_order.addWidget(self.combo_lang_order, 1)
+        l_lang.addLayout(row_lang_order)
 
         self.lbl_lang_sample = QLabel("")
         self.lbl_lang_sample.setStyleSheet(
@@ -751,6 +1120,35 @@ class WarmupDialog(QDialog):
             "border-radius: 5px; padding: 5px 8px; font-size: 12px;"
         )
         l_lang.addWidget(self.lbl_lang_sample)
+
+        row_preview = QHBoxLayout()
+        row_preview.addWidget(QLabel("<b>🔊 미리듣기:</b>"))
+        self.btn_preview_warmup = QPushButton("▶ 준비운동 8박자")
+        self.btn_preview_3x1 = QPushButton("▶ 3회 반복 1회 구령")
+        self.btn_preview_template = QPushButton("▶ 기본 템플릿 예시")
+        self.btn_preview_stop = QPushButton("⏹ 정지")
+        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_template):
+            pb.setStyleSheet(
+                "QPushButton { background-color: #eff6ff; color: #1d4ed8; font-weight: bold; "
+                "padding: 4px 10px; border: 1px solid #93c5fd; border-radius: 5px; }"
+                "QPushButton:hover { background-color: #dbeafe; }"
+            )
+        self.btn_preview_stop.setStyleSheet(
+            "QPushButton { background-color: #fee2e2; color: #b91c1c; font-weight: bold; "
+            "padding: 4px 10px; border: 1px solid #fca5a5; border-radius: 5px; }"
+            "QPushButton:hover { background-color: #fecaca; }"
+        )
+        self.btn_preview_warmup.clicked.connect(lambda: self.preview_sample("warmup"))
+        self.btn_preview_3x1.clicked.connect(lambda: self.preview_sample("reps_3x1"))
+        self.btn_preview_template.clicked.connect(lambda: self.preview_sample("template"))
+        self.btn_preview_stop.clicked.connect(self.stop_preview)
+
+        row_preview.addWidget(self.btn_preview_warmup)
+        row_preview.addWidget(self.btn_preview_3x1)
+        row_preview.addWidget(self.btn_preview_template)
+        row_preview.addWidget(self.btn_preview_stop)
+        row_preview.addStretch()
+        l_lang.addLayout(row_preview)
         content_layout.addWidget(grp_lang)
 
         # ================================================================
@@ -790,6 +1188,7 @@ class WarmupDialog(QDialog):
             "인준 (한국어 남성)",
             "현수 (한국어 남성·다국어)",
         ])
+        self.combo_speaker.currentIndexChanged.connect(lambda: self._autosave_state())
         row_quick.addWidget(self.combo_speaker)
         row_quick.addSpacing(12)
 
@@ -797,10 +1196,42 @@ class WarmupDialog(QDialog):
         self.combo_coaching_mode = QComboBox()
         self.combo_coaching_mode.addItem("자세 설명 포함", "detailed")
         self.combo_coaching_mode.addItem("명칭만 빠르게", "quick")
-        self.combo_coaching_mode.currentIndexChanged.connect(self.refresh_table_display)
+        self.combo_coaching_mode.currentIndexChanged.connect(self._on_coaching_mode_changed)
         row_quick.addWidget(self.combo_coaching_mode)
         row_quick.addStretch()
         l_opt.addLayout(row_quick)
+
+        row_beat_sec = QHBoxLayout()
+        row_beat_sec.addWidget(QLabel("<b>⏱ 8박자 구령 간격:</b>"))
+        self.combo_8count_sec = QComboBox()
+        for lbl_b8, val_b8 in (
+            ("0.6초 (경쾌)", 0.6),
+            ("0.7초 (표준 · 추천)", 0.7),
+            ("0.8초", 0.8),
+            ("0.9초", 0.9),
+            ("1.0초 (천천히)", 1.0),
+        ):
+            self.combo_8count_sec.addItem(lbl_b8, val_b8)
+        self.combo_8count_sec.setCurrentIndex(1)
+        self.combo_8count_sec.currentIndexChanged.connect(self._on_beat_sec_changed)
+        row_beat_sec.addWidget(self.combo_8count_sec)
+        row_beat_sec.addSpacing(12)
+
+        row_beat_sec.addWidget(QLabel("<b>⏱ 3회반복1회 간격:</b>"))
+        self.combo_3x1_sec = QComboBox()
+        for lbl_b3, val_b3 in (
+            ("0.5초 (빠름 · 추천)", 0.5),
+            ("0.6초 (경쾌 · 추천)", 0.6),
+            ("0.7초 (표준)", 0.7),
+            ("0.8초 (일반)", 0.8),
+            ("1.0초 (천천히)", 1.0),
+        ):
+            self.combo_3x1_sec.addItem(lbl_b3, val_b3)
+        self.combo_3x1_sec.setCurrentIndex(1)
+        self.combo_3x1_sec.currentIndexChanged.connect(self._on_beat_sec_changed)
+        row_beat_sec.addWidget(self.combo_3x1_sec)
+        row_beat_sec.addStretch()
+        l_opt.addLayout(row_beat_sec)
 
         row_bgm = QHBoxLayout()
         btn_add_bgm = QPushButton("📂 배경음악(BGM) 추가")
@@ -817,9 +1248,11 @@ class WarmupDialog(QDialog):
 
         self.chk_ducking = QCheckBox("멘트 시 음악 자동 줄임")
         self.chk_ducking.setChecked(True)
+        self.chk_ducking.toggled.connect(lambda: self._autosave_state())
 
         self.chk_bgm_split_mp3 = QCheckBox("개별 MP3에도 BGM 입히기")
         self.chk_bgm_split_mp3.setChecked(True)
+        self.chk_bgm_split_mp3.toggled.connect(lambda: self._autosave_state())
 
         row_bgm.addWidget(btn_add_bgm)
         row_bgm.addWidget(btn_clr_bgm)
@@ -891,17 +1324,18 @@ class WarmupDialog(QDialog):
         detail_layout.addWidget(grp_ai)
 
         # (D-2) 동작 편집 표
-        grp_tbl = QGroupBox("📝 동작 순서·멘트·구령 상세 편집 (더블클릭으로 수정)")
+        grp_tbl = QGroupBox("📝 동작 순서·멘트·구령 상세 편집 (더블클릭 또는 [✏️ 수정] 클릭 · 자동 저장됨)")
         l_tbl = QVBoxLayout(grp_tbl)
 
         self.table_moves = QTableWidget()
-        self.table_moves.setColumnCount(5)
-        self.table_moves.setHorizontalHeaderLabels(["선택", "코스", "동작 명칭", "사범 지도 멘트", "구령 방식"])
+        self.table_moves.setColumnCount(6)
+        self.table_moves.setHorizontalHeaderLabels(["선택", "코스", "동작 명칭", "사범 지도 멘트", "구령 방식", "편집"])
         self.table_moves.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table_moves.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_moves.setMinimumHeight(230)
         self.table_moves.itemChanged.connect(self._on_table_item_changed)
@@ -948,10 +1382,12 @@ class WarmupDialog(QDialog):
         r_bpm.addSpacing(12)
         r_bpm.addWidget(QLabel("<b>전환 효과음:</b>"))
         self.combo_signal = QComboBox()
-        self.combo_signal.addItem("🎵 맑은 차임벨 (추천)", "bell")
+        self.combo_signal.addItem("🗣️ 'Next!' 대분류 전환 (추천)", "next_voice")
+        self.combo_signal.addItem("🎵 맑은 차임벨 (띵동)", "bell")
         self.combo_signal.addItem("🔔 전자 비프음", "beep")
         self.combo_signal.addItem("📢 심판 호각", "whistle")
         self.combo_signal.addItem("🔇 효과음 없음", "none")
+        self.combo_signal.currentIndexChanged.connect(lambda: self._autosave_state())
         r_bpm.addWidget(self.combo_signal)
         l_tune.addLayout(r_bpm)
 
@@ -961,7 +1397,7 @@ class WarmupDialog(QDialog):
         self.slider_bgm.setRange(0, 100)
         self.slider_bgm.setValue(60)
         self.lbl_bgm_vol = QLabel("60%")
-        self.slider_bgm.valueChanged.connect(lambda v: self.lbl_bgm_vol.setText(f"{v}%"))
+        self.slider_bgm.valueChanged.connect(self._on_bgm_vol_changed)
         r_vol.addWidget(self.slider_bgm, 1)
         r_vol.addWidget(self.lbl_bgm_vol)
 
@@ -971,7 +1407,7 @@ class WarmupDialog(QDialog):
         self.slider_voice.setRange(50, 150)
         self.slider_voice.setValue(105)
         self.lbl_voice_vol = QLabel("105%")
-        self.slider_voice.valueChanged.connect(lambda v: self.lbl_voice_vol.setText(f"{v}%"))
+        self.slider_voice.valueChanged.connect(self._on_voice_vol_changed)
         r_vol.addWidget(self.slider_voice, 1)
         r_vol.addWidget(self.lbl_voice_vol)
         l_tune.addLayout(r_vol)
@@ -980,10 +1416,12 @@ class WarmupDialog(QDialog):
         r_cues.addWidget(QLabel("시작 멘트:"))
         self.txt_start_cue = QLineEdit()
         bind_hangul_composer(self.txt_start_cue)
+        self.txt_start_cue.editingFinished.connect(lambda: self._autosave_state())
         r_cues.addWidget(self.txt_start_cue, 1)
         r_cues.addWidget(QLabel("종료 멘트:"))
         self.txt_end_cue = QLineEdit()
         bind_hangul_composer(self.txt_end_cue)
+        self.txt_end_cue.editingFinished.connect(lambda: self._autosave_state())
         r_cues.addWidget(self.txt_end_cue, 1)
         l_tune.addLayout(r_cues)
 
@@ -1071,8 +1509,10 @@ class WarmupDialog(QDialog):
         if self._updating_ui:
             return
         sport = "hapkido" if checked else "jump_rope"
+        self._active_pattern_name = ""
         self.apply_sport_mode(sport, load_default_preset=True)
         self.refresh_patterns_combo()
+        self._autosave_state()
 
     def apply_sport_mode(self, sport: str, load_default_preset: bool = True):
         self._updating_ui = True
@@ -1104,12 +1544,14 @@ class WarmupDialog(QDialog):
         pkey = self.combo_preset.currentData()
         if not pkey or pkey == "custom" or pkey not in ROUTINE_PRESETS:
             return
+        self._active_pattern_name = ""
         self._updating_ui = True
         try:
             self._apply_preset_internal(pkey, self.get_current_sport())
         finally:
             self._updating_ui = False
         self.refresh_table_display()
+        self._autosave_state()
 
     def _apply_preset_internal(self, pkey: str, sport: str):
         pdata = ROUTINE_PRESETS[pkey]
@@ -1147,7 +1589,6 @@ class WarmupDialog(QDialog):
             return
         self.save_table_changes_to_memory()
         checked_secs = set(self.get_checked_sections())
-        sport = self.get_current_sport()
 
         # 음악줄넘기에서 2.기초체력을 체크했는데 목록에 아직 기초체력 동작이 없으면 자동 추가
         existing_ids = {m["id"] for m in self.current_movements}
@@ -1168,6 +1609,7 @@ class WarmupDialog(QDialog):
 
         self._set_preset_custom()
         self.refresh_table_display()
+        self._autosave_state()
 
     def _set_preset_custom(self):
         idx = self.combo_preset.findData("custom")
@@ -1177,17 +1619,69 @@ class WarmupDialog(QDialog):
             self.combo_preset.blockSignals(False)
 
     # ------------------------------------------------------------------
-    # 언어 / 템포 / 상세 패널 토글
+    # 언어 / 템포 / 진행 / 볼륨 / 상세 패널 토글
     # ------------------------------------------------------------------
+    def get_current_lang_order(self) -> str:
+        if hasattr(self, "combo_lang_order") and self.combo_lang_order is not None:
+            return self.combo_lang_order.currentData() or "en_first"
+        return "en_first"
+
     def _update_lang_sample_label(self):
         lg = self.get_current_lang()
         info = LANGUAGE_LEVELS.get(lg, LANGUAGE_LEVELS["kr"])
-        self.lbl_lang_sample.setText(f"💬 미리보기 ({info['desc']}): \"{info['sample']}\"")
+        sample = info["sample"]
+        if lg in ("en_1", "en_2", "en_3"):
+            sample = WarmupEngine.reorder_bilingual_text(sample, self.get_current_lang_order())
+        self.lbl_lang_sample.setText(f"💬 미리보기 ({info['desc']}): \"{sample}\"")
 
     def on_language_changed(self):
+        if self._updating_ui:
+            return
         self._update_lang_sample_label()
         self.update_cue_defaults()
         self.refresh_table_display()
+        self._autosave_state()
+
+    def _on_lang_order_changed(self):
+        if self._updating_ui:
+            return
+        self._update_lang_sample_label()
+        self.refresh_table_display()
+        self._autosave_state()
+
+    def _on_coaching_mode_changed(self):
+        if self._updating_ui:
+            return
+        self.refresh_table_display()
+        self._autosave_state()
+
+    def get_beat_8count_sec(self) -> float:
+        if hasattr(self, "combo_8count_sec") and self.combo_8count_sec is not None:
+            val = self.combo_8count_sec.currentData()
+            return float(val) if val is not None else 0.7
+        return 0.7
+
+    def get_beat_3x1_sec(self) -> float:
+        if hasattr(self, "combo_3x1_sec") and self.combo_3x1_sec is not None:
+            val = self.combo_3x1_sec.currentData()
+            return float(val) if val is not None else 0.6
+        return 0.6
+
+    def _on_beat_sec_changed(self):
+        if self._updating_ui:
+            return
+        self._update_summary_label()
+        self._autosave_state()
+
+    def _on_bgm_vol_changed(self, v: int):
+        self.lbl_bgm_vol.setText(f"{v}%")
+        if not self._updating_ui:
+            self._autosave_state()
+
+    def _on_voice_vol_changed(self, v: int):
+        self.lbl_voice_vol.setText(f"{v}%")
+        if not self._updating_ui:
+            self._autosave_state()
 
     def update_cue_defaults(self):
         lg = self.get_current_lang()
@@ -1211,6 +1705,8 @@ class WarmupDialog(QDialog):
         self.lbl_tempo.setText(f"{val} BPM ({desc})")
         self._sync_quick_tempo_buttons(val)
         self._update_summary_label()
+        if not self._updating_ui:
+            self._autosave_state()
 
     def _on_toggle_detail(self, checked: bool):
         self.detail_panel.setVisible(checked)
@@ -1221,8 +1717,55 @@ class WarmupDialog(QDialog):
             self.resize(self.width(), 880)
 
     # ------------------------------------------------------------------
-    # 다중 패턴 저장 / 불러오기 / 삭제
+    # 자동 저장 · 다중 패턴 저장 / 불러오기 / 삭제 / 초기화
     # ------------------------------------------------------------------
+    def _build_current_state_payload(self, pattern_name: str = "") -> Dict[str, Any]:
+        return {
+            "pattern_name": pattern_name or self._active_pattern_name or "",
+            "sport_type": self.get_current_sport(),
+            "language": self.get_current_lang(),
+            "lang_order": self.get_current_lang_order(),
+            "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
+            "tempo_bpm": self.slider_tempo.value(),
+            "beat_8count_sec": self.get_beat_8count_sec(),
+            "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "signal_type": self.combo_signal.currentData() or "next_voice",
+            "voice_speaker": self.combo_speaker.currentText(),
+            "sections": self.get_checked_sections(),
+            "bgm_paths": list(self.bgm_paths),
+            "bgm_vol_pct": self.slider_bgm.value(),
+            "voice_vol_pct": self.slider_voice.value(),
+            "auto_ducking": self.chk_ducking.isChecked(),
+            "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
+            "start_cue": self.txt_start_cue.text().strip(),
+            "end_cue": self.txt_end_cue.text().strip(),
+            "movements": self.current_movements,
+        }
+
+    def _autosave_state(self):
+        if self._updating_ui or getattr(self, "_initializing", False):
+            return
+        try:
+            payload = self._build_current_state_payload()
+            self.pattern_manager.save_autosave(payload)
+        except Exception:
+            pass
+
+    def _on_reset_to_default(self):
+        reply = QMessageBox.question(
+            self,
+            "기본 초기화",
+            "자동 저장된 수정 내용을 비우고 현재 종목의 기본 권장 코스로 초기화할까요?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self.pattern_manager.clear_autosave()
+        self._active_pattern_name = ""
+        self.apply_sport_mode(self.get_current_sport(), load_default_preset=True)
+        self.refresh_patterns_combo()
+        self.lbl_status.setText("🔄 기본 권장 코스로 초기화되었습니다.")
+
     def refresh_patterns_combo(self, select_path: str = ""):
         self.combo_patterns.blockSignals(True)
         self.combo_patterns.clear()
@@ -1241,7 +1784,9 @@ class WarmupDialog(QDialog):
 
     def _on_save_pattern(self):
         self.save_table_changes_to_memory()
-        default_title = "음악줄넘기 루틴" if self.get_current_sport() == "jump_rope" else "합기도 루틴"
+        default_title = self._active_pattern_name or (
+            "음악줄넘기 루틴" if self.get_current_sport() == "jump_rope" else "합기도 루틴"
+        )
         name, ok = QInputDialog.getText(
             self,
             "💾 패턴 저장",
@@ -1252,26 +1797,13 @@ class WarmupDialog(QDialog):
         if not ok or not name.strip():
             return
 
-        payload = {
-            "sport_type": self.get_current_sport(),
-            "language": self.get_current_lang(),
-            "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
-            "tempo_bpm": self.slider_tempo.value(),
-            "signal_type": self.combo_signal.currentData() or "bell",
-            "voice_speaker": self.combo_speaker.currentText(),
-            "sections": self.get_checked_sections(),
-            "bgm_paths": list(self.bgm_paths),
-            "bgm_vol_pct": self.slider_bgm.value(),
-            "voice_vol_pct": self.slider_voice.value(),
-            "auto_ducking": self.chk_ducking.isChecked(),
-            "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
-            "start_cue": self.txt_start_cue.text().strip(),
-            "end_cue": self.txt_end_cue.text().strip(),
-            "movements": self.current_movements,
-        }
-        saved_path = self.pattern_manager.save_pattern(name.strip(), payload)
+        clean_name = name.strip()
+        self._active_pattern_name = clean_name
+        payload = self._build_current_state_payload(pattern_name=clean_name)
+        saved_path = self.pattern_manager.save_pattern(clean_name, payload)
         self.refresh_patterns_combo(select_path=saved_path)
-        self.lbl_status.setText(f"✅ '{name.strip()}' 패턴이 저장되었습니다.")
+        self._autosave_state()
+        self.lbl_status.setText(f"✅ '{clean_name}' 패턴이 저장되었습니다.")
 
     def _on_pattern_selected(self):
         if self._updating_ui:
@@ -1281,7 +1813,8 @@ class WarmupDialog(QDialog):
             return
         try:
             data = self.pattern_manager.load_pattern(fp)
-            self._apply_loaded_pattern_dict(data)
+            self._apply_loaded_pattern_dict(data, is_autosave=False)
+            self._autosave_state()
             self.lbl_status.setText(f"📂 '{data.get('pattern_name', '')}' 패턴을 불러왔습니다.")
         except Exception as e:
             QMessageBox.warning(self, "패턴 불러오기 오류", f"패턴을 불러올 수 없습니다:\n{e}")
@@ -1299,10 +1832,12 @@ class WarmupDialog(QDialog):
         )
         if reply == QMessageBox.StandardButton.Yes:
             self.pattern_manager.delete_pattern(fp)
+            self._active_pattern_name = ""
             self.refresh_patterns_combo()
+            self._autosave_state()
             self.lbl_status.setText("🗑️ 선택한 패턴이 삭제되었습니다.")
 
-    def _apply_loaded_pattern_dict(self, data: Dict[str, Any]):
+    def _apply_loaded_pattern_dict(self, data: Dict[str, Any], is_autosave: bool = False):
         self._updating_ui = True
         try:
             sport = data.get("sport_type", "hapkido")
@@ -1331,6 +1866,9 @@ class WarmupDialog(QDialog):
             lg = normalize_lang_code(data.get("language", "kr"))
             if lg in self.lang_radios:
                 self.lang_radios[lg].setChecked(True)
+            lo_idx = self.combo_lang_order.findData(data.get("lang_order", "en_first"))
+            if lo_idx >= 0:
+                self.combo_lang_order.setCurrentIndex(lo_idx)
             self._update_lang_sample_label()
 
             cm_idx = self.combo_coaching_mode.findData(data.get("coaching_mode", "detailed"))
@@ -1341,7 +1879,19 @@ class WarmupDialog(QDialog):
             self.slider_tempo.setValue(bpm)
             self._sync_quick_tempo_buttons(bpm)
 
-            sig_idx = self.combo_signal.findData(data.get("signal_type", "bell"))
+            b8_target = float(data.get("beat_8count_sec", 0.7) or 0.7)
+            for i in range(self.combo_8count_sec.count()):
+                if abs(float(self.combo_8count_sec.itemData(i)) - b8_target) < 0.02:
+                    self.combo_8count_sec.setCurrentIndex(i)
+                    break
+
+            b3_target = max(0.5, float(data.get("beat_3x1_sec", 0.6) or 0.6))
+            for i in range(self.combo_3x1_sec.count()):
+                if abs(float(self.combo_3x1_sec.itemData(i)) - b3_target) < 0.02:
+                    self.combo_3x1_sec.setCurrentIndex(i)
+                    break
+
+            sig_idx = self.combo_signal.findData(data.get("signal_type", "next_voice"))
             if sig_idx >= 0:
                 self.combo_signal.setCurrentIndex(sig_idx)
 
@@ -1369,7 +1919,16 @@ class WarmupDialog(QDialog):
                 self.txt_start_cue.setText(data["start_cue"])
             if "end_cue" in data:
                 self.txt_end_cue.setText(data["end_cue"])
-            self.lbl_preset_desc.setText(f"불러온 패턴: {data.get('pattern_name', '사용자 정의')}")
+
+            p_name = (data.get("pattern_name") or "").strip()
+            if not is_autosave:
+                self._active_pattern_name = p_name
+                self.lbl_preset_desc.setText(f"불러온 패턴: {p_name or '사용자 정의'}")
+            else:
+                self._active_pattern_name = p_name
+                self.lbl_preset_desc.setText(
+                    f"자동 복원됨: {p_name}" if p_name else "자동 복원된 마지막 편집 설정"
+                )
         finally:
             self._updating_ui = False
         self.refresh_table_display()
@@ -1402,7 +1961,9 @@ class WarmupDialog(QDialog):
                 sec_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.table_moves.setItem(row_idx, 1, sec_item)
 
-                name_text, cue_text = WarmupEngine.get_movement_text(mov, lang, mode)
+                name_text, cue_text = WarmupEngine.get_movement_text(
+                    mov, lang, mode, lang_order=self.get_current_lang_order()
+                )
 
                 # Col 2: 동작 명칭
                 name_item = QTableWidgetItem(name_text)
@@ -1416,28 +1977,78 @@ class WarmupDialog(QDialog):
                 ct_combo = QComboBox()
                 for ck, clabel in COUNT_TYPE_LABELS.items():
                     ct_combo.addItem(clabel, ck)
-                cur_ct = mov.get("count_type", "8count_x2")
+                raw_ct = mov.get("count_type", "8count_x2")
+                cur_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
                 c_idx = ct_combo.findData(cur_ct)
                 ct_combo.setCurrentIndex(c_idx if c_idx >= 0 else 0)
                 ct_combo.currentIndexChanged.connect(lambda _, r=row_idx, cb=ct_combo: self._on_row_count_changed(r, cb))
                 self.table_moves.setCellWidget(row_idx, 4, ct_combo)
+
+                # Col 5: 개별 미리듣기(▶) + 한글·영어 수정(✏️) 버튼
+                act_widget = QWidget()
+                act_layout = QHBoxLayout(act_widget)
+                act_layout.setContentsMargins(2, 0, 2, 0)
+                act_layout.setSpacing(4)
+
+                btn_play = QPushButton("▶")
+                btn_play.setFixedWidth(28)
+                btn_play.setToolTip("이 동작만 미리듣기")
+                btn_play.setStyleSheet(
+                    "padding: 3px 4px; border-radius: 4px; background-color: #eff6ff; "
+                    "color: #1d4ed8; border: 1px solid #93c5fd; font-weight: bold;"
+                )
+                btn_play.clicked.connect(lambda _, r=row_idx: self.preview_single_row(r))
+
+                btn_edit = QPushButton("✏️ 수정")
+                btn_edit.setToolTip("이 동작의 한글/영어 명칭·지시어 및 AI 영어 맞추기 편집")
+                btn_edit.setStyleSheet(
+                    "padding: 3px 8px; border-radius: 4px; background-color: #f1f5f9; border: 1px solid #cbd5e1;"
+                )
+                btn_edit.clicked.connect(lambda _, r=row_idx: self.edit_movement_at_row(r))
+
+                act_layout.addWidget(btn_play)
+                act_layout.addWidget(btn_edit)
+                self.table_moves.setCellWidget(row_idx, 5, act_widget)
 
             self.table_moves.blockSignals(False)
         finally:
             self._updating_ui = False
         self._update_summary_label()
 
+    def edit_movement_at_row(self, row: int):
+        if not (0 <= row < len(self.current_movements)):
+            return
+        self.save_table_changes_to_memory()
+        dlg = MovementEditDialog(
+            self.current_movements[row],
+            current_lang=self.get_current_lang(),
+            sport_type=self.get_current_sport(),
+            parent=self,
+        )
+        if dlg.exec():
+            updated = dlg.get_updated_movement()
+            self.current_movements[row] = updated
+            self._set_preset_custom()
+            self.refresh_table_display()
+            self.table_moves.selectRow(row)
+            self._autosave_state()
+            self.lbl_status.setText(f"✅ '{updated.get('name_kr', '')}' 수정 내용이 반영 및 자동 저장되었습니다.")
+
     def _on_table_item_changed(self, item: QTableWidgetItem):
         if self._updating_ui:
             return
         self.save_table_changes_to_memory()
+        self._set_preset_custom()
         self._update_summary_label()
+        self._autosave_state()
 
     def _on_row_count_changed(self, row: int, combo: QComboBox):
         if self._updating_ui or not (0 <= row < len(self.current_movements)):
             return
         self.current_movements[row]["count_type"] = combo.currentData()
+        self._set_preset_custom()
         self._update_summary_label()
+        self._autosave_state()
 
     def save_table_changes_to_memory(self):
         lang = self.get_current_lang()
@@ -1465,18 +2076,37 @@ class WarmupDialog(QDialog):
     def _update_summary_label(self):
         enabled = [m for m in self.current_movements if m.get("enabled", True)]
         est_sec = 0.0
-        bpm = max(45, self.slider_tempo.value())
-        beat = 60.0 / bpm
+        b8 = self.get_beat_8count_sec()
+        b3 = self.get_beat_3x1_sec()
+        fixed_8 = {
+            "8count_x2_06": 0.60, "8count_x2_07": 0.70, "8count_x2_08": 0.80,
+            "8count_x2_09": 0.90, "8count_x2_10": 1.00,
+        }
+        fixed_3 = {
+            "reps_3x1_05": 0.50, "reps_3x1_06": 0.60,
+            "reps_3x1_07": 0.70, "reps_3x1_08": 0.80, "reps_3x1_10": 1.00,
+        }
         for m in enabled:
-            ct = m.get("count_type", "8count_x2")
+            raw_ct = m.get("count_type", "8count_x2")
+            ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
             if ct == "cue_only":
                 est_sec += 4.5 + float(m.get("wait_after_sec", 0.0) or 0.0)
             elif ct == "8count_x2":
-                est_sec += 4.0 + beat * 16
+                est_sec += 5.0 + b8 * 16
+            elif ct == "8count_both":
+                est_sec += 5.0 + b8 * 16 + 1.2
+            elif ct == "8count_x1":
+                est_sec += 4.8 + b8 * 8
+            elif ct in fixed_8:
+                est_sec += 5.0 + fixed_8[ct] * 16
             elif ct == "8count_x4":
-                est_sec += 4.0 + beat * 32
+                est_sec += 5.2 + b8 * 32
             elif ct == "forward_back_8count":
-                est_sec += 4.5 + beat * 16
+                est_sec += 5.2 + b8 * 16
+            elif ct == "reps_3x1":
+                est_sec += 5.0 + b3 * 4
+            elif ct in fixed_3:
+                est_sec += 5.0 + fixed_3[ct] * 4
             elif ct.startswith("hold_"):
                 h = 30.0 if "30s" in ct else (15.0 if "15s" in ct else 10.0)
                 est_sec += 4.0 + h
@@ -1498,6 +2128,8 @@ class WarmupDialog(QDialog):
             "id": f"custom_{uuid.uuid4().hex[:6]}",
             "section": "sec1_warmup",
             "sports": [self.get_current_sport()],
+            "body_group": f"custom_{uuid.uuid4().hex[:4]}",
+            "is_other_side": False,
             "enabled": True,
             "name_kr": n,
             "name_en": n,
@@ -1506,20 +2138,23 @@ class WarmupDialog(QDialog):
             "instruction_en_2": f"{n}! Ready, go!",
             "instruction_en_3": f"{n}! Let's go!",
             "instruction_en_4": f"{n}! Ready, go!",
-            "instruction_en_5": f"{n}! Controlled form, begin!",
+            "instruction_en_5": f"{n}! Ready, go!",
+            "instruction_en_6": f"{n}! Ready, go!",
             "short_cue_kr": f"{n}, 시작!",
             "short_cue_en_1": f"{n}! Go!",
             "short_cue_en_2": f"{n}! Go!",
             "short_cue_en_3": f"{n}! Let's go!",
             "short_cue_en_4": f"{n}, go!",
-            "short_cue_en_5": f"{n}, begin!",
+            "short_cue_en_5": f"{n}, go!",
+            "short_cue_en_6": f"{n}, begin!",
             "count_type": "8count_x2",
-            "default_duration_sec": 16.0,
+            "default_duration_sec": 10.0,
             "wait_after_sec": 0.0,
         }
         self.current_movements.append(new_mov)
         self._set_preset_custom()
         self.refresh_table_display()
+        self._autosave_state()
 
     def delete_selected_movement(self):
         row = self.table_moves.currentRow()
@@ -1529,6 +2164,7 @@ class WarmupDialog(QDialog):
         self.current_movements.pop(row)
         self._set_preset_custom()
         self.refresh_table_display()
+        self._autosave_state()
 
     def move_item_up(self):
         row = self.table_moves.currentRow()
@@ -1542,6 +2178,7 @@ class WarmupDialog(QDialog):
         self._set_preset_custom()
         self.refresh_table_display()
         self.table_moves.selectRow(row - 1)
+        self._autosave_state()
 
     def move_item_down(self):
         row = self.table_moves.currentRow()
@@ -1555,6 +2192,7 @@ class WarmupDialog(QDialog):
         self._set_preset_custom()
         self.refresh_table_display()
         self.table_moves.selectRow(row + 1)
+        self._autosave_state()
 
     def toggle_all_checks(self, checked: bool):
         self._updating_ui = True
@@ -1570,6 +2208,7 @@ class WarmupDialog(QDialog):
         finally:
             self._updating_ui = False
         self._update_summary_label()
+        self._autosave_state()
 
     # ------------------------------------------------------------------
     # AI 자동완성 & 한글 수정 후 재작성 (스샷 2번 버그 완전 수정)
@@ -1704,6 +2343,7 @@ class WarmupDialog(QDialog):
             self.refresh_table_display()
             if not self.detail_panel.isVisible():
                 self.btn_toggle_detail.setChecked(True)
+        self._autosave_state()
 
         self.lbl_status.setText("✨ AI 템플릿 생성 완료! 바로 음원을 생성하거나 표에서 수정하세요.")
 
@@ -1725,20 +2365,9 @@ class WarmupDialog(QDialog):
         if not save_path.endswith(".json"):
             save_path += ".json"
 
-        data = {
-            "pattern_name": os.path.splitext(os.path.basename(save_path))[0],
-            "sport_type": self.get_current_sport(),
-            "language": self.get_current_lang(),
-            "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
-            "tempo_bpm": self.slider_tempo.value(),
-            "signal_type": self.combo_signal.currentData() or "bell",
-            "voice_speaker": self.combo_speaker.currentText(),
-            "sections": self.get_checked_sections(),
-            "bgm_paths": list(self.bgm_paths),
-            "start_cue": self.txt_start_cue.text().strip(),
-            "end_cue": self.txt_end_cue.text().strip(),
-            "movements": self.current_movements,
-        }
+        data = self._build_current_state_payload(
+            pattern_name=os.path.splitext(os.path.basename(save_path))[0]
+        )
         try:
             with open(save_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
@@ -1759,6 +2388,7 @@ class WarmupDialog(QDialog):
                 QMessageBox.warning(self, "형식 오류", "템플릿 파일 내에 동작(movements) 데이터가 없습니다.")
                 return
             self._apply_loaded_pattern_dict(data)
+            self._autosave_state()
             self.lbl_status.setText(f"📂 템플릿 '{os.path.basename(file_path)}' 불러오기 완료.")
         except Exception as e:
             QMessageBox.critical(self, "불러오기 오류", f"템플릿을 읽을 수 없습니다:\n{e}")
@@ -1772,6 +2402,7 @@ class WarmupDialog(QDialog):
                 if fp not in self.bgm_paths:
                     self.bgm_paths.append(fp)
             self._update_bgm_label()
+            self._autosave_state()
 
     def _update_bgm_label(self):
         if not self.bgm_paths:
@@ -1786,6 +2417,7 @@ class WarmupDialog(QDialog):
     def clear_bgm(self):
         self.bgm_paths = []
         self._update_bgm_label()
+        self._autosave_state()
 
     # ------------------------------------------------------------------
     # 음원 생성 실행 & 결과 처리
@@ -1794,6 +2426,161 @@ class WarmupDialog(QDialog):
         self.btn_generate_timeline.setEnabled(enabled)
         self.btn_generate_file.setEnabled(enabled)
         self.btn_generate_folder_mp3.setEnabled(enabled)
+        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_template):
+            pb.setEnabled(enabled)
+
+    def preview_sample(self, kind: str):
+        self.save_table_changes_to_memory()
+        m_dict = WarmupEngine.get_movement_dict()
+        sport = self.get_current_sport()
+
+        def _pick(mids: List[str]) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            for mid in mids:
+                if mid in m_dict:
+                    mv = copy.deepcopy(m_dict[mid])
+                    mv["enabled"] = True
+                    out.append(mv)
+            return out
+
+        if kind == "warmup":
+            mids = ["jr_wrist_ankle", "jr_knee_bounce"] if sport == "jump_rope" else [
+                "hk_neck_ud", "hk_neck_circle", "hk_knee_short_l", "hk_knee_short_r"
+            ]
+            self._start_preview(_pick(mids), "준비운동 8박자 예시", include_start_end=False, use_bgm=False)
+        elif kind == "reps_3x1":
+            mids = ["hk_jumping_jack_3x1", "hk_burpee_3x1", "hk_lie_front_kick", "hk_lie_outer_kick"]
+            self._start_preview(_pick(mids), "3회 반복 1회 구령 예시", include_start_end=False, use_bgm=False)
+        else:
+            if sport == "jump_rope":
+                mids = ["jr_wrist_ankle", "jr_knee_bounce", "jr_calf_achilles_l", "jr_calf_achilles_r", "jr_breathing_cool"]
+            else:
+                mids = [
+                    "open_salute_flag", "hk_neck_ud", "hk_knee_bend",
+                    "hk_knee_short_l", "hk_knee_short_r", "hk_jumping_jack_3x1", "hk_lie_outer_kick",
+                ]
+            self._start_preview(_pick(mids), "기본 템플릿 예시", include_start_end=True, use_bgm=True)
+
+    def preview_single_row(self, row: int):
+        if not (0 <= row < len(self.current_movements)):
+            return
+        self.save_table_changes_to_memory()
+        mv = copy.deepcopy(self.current_movements[row])
+        mv["enabled"] = True
+        self._start_preview(
+            [mv],
+            label=mv.get("name_kr") or "선택 동작",
+            include_start_end=False,
+            use_bgm=False,
+        )
+
+    def _start_preview(
+        self,
+        movements: List[Dict[str, Any]],
+        label: str,
+        include_start_end: bool = False,
+        use_bgm: bool = False,
+    ):
+        if not movements:
+            QMessageBox.information(self, "미리듣기 안내", "재생할 동작이 없습니다.")
+            return
+        self.stop_preview()
+
+        params = {
+            "sport_type": self.get_current_sport(),
+            "language": self.get_current_lang(),
+            "lang_order": self.get_current_lang_order(),
+            "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
+            "tempo_bpm": self.slider_tempo.value(),
+            "beat_8count_sec": self.get_beat_8count_sec(),
+            "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "signal_type": self.combo_signal.currentData() or "next_voice",
+            "voice_speaker": self.combo_speaker.currentText(),
+            "start_cue": self.txt_start_cue.text().strip(),
+            "end_cue": self.txt_end_cue.text().strip(),
+            "movements": movements,
+            "bgm_vol_pct": self.slider_bgm.value(),
+            "voice_vol_pct": self.slider_voice.value(),
+            "signal_vol_pct": 95,
+            "auto_ducking": self.chk_ducking.isChecked(),
+            "bgm_on_split_mp3": False,
+            "duck_db": -12.0,
+            "routine_name": label,
+            "include_start_end": include_start_end,
+            "export_mode": "combined",
+            "output_folder": "",
+        }
+        bgm_list = self.bgm_paths if use_bgm else []
+
+        self._set_export_buttons_enabled(False)
+        self.progress_bar.setVisible(True)
+        self.progress_bar.setValue(0)
+        self.lbl_status.setText(f"⏳ '{label}' 미리듣기 음성 생성 중...")
+
+        self._preview_thread = WarmupSynthThread(params, bgm_list, self.tts_engine)
+        self._preview_thread.progress.connect(self.on_synth_progress)
+        self._preview_thread.finished.connect(
+            lambda ok, msg, data, lbl=label: self._on_preview_finished(ok, msg, data, lbl)
+        )
+        self._preview_thread.start()
+
+    def _on_preview_finished(self, ok: bool, msg: str, data: Dict[str, Any], label: str):
+        self._set_export_buttons_enabled(True)
+        self.progress_bar.setVisible(False)
+        if not ok:
+            self.lbl_status.setText(f"⚠️ 미리듣기 실패: {msg}")
+            QMessageBox.warning(self, "미리듣기 오류", f"미리듣기 생성 중 오류가 발생했습니다:\n{msg}")
+            return
+
+        wav_path = data.get("master_audio_path", "")
+        if not wav_path or not os.path.exists(wav_path):
+            self.lbl_status.setText("⚠️ 미리듣기 오디오 파일을 찾을 수 없습니다.")
+            return
+
+        self._preview_wav_path = wav_path
+        try:
+            import pygame
+            if not pygame.mixer.get_init():
+                pygame.mixer.init()
+            pygame.mixer.music.stop()
+            if hasattr(pygame.mixer.music, "unload"):
+                try:
+                    pygame.mixer.music.unload()
+                except Exception:
+                    pass
+            pygame.mixer.music.load(wav_path)
+            pygame.mixer.music.play()
+            self.lbl_status.setText(f"🔊 미리듣기 재생 중: {label} ([⏹ 정지]로 멈출 수 있습니다)")
+        except Exception as e:
+            self.lbl_status.setText(f"⚠️ 재생 오류: {e}")
+            QMessageBox.warning(self, "재생 오류", f"오디오 재생 중 오류가 발생했습니다:\n{e}")
+
+    def stop_preview(self):
+        try:
+            import pygame
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+                if hasattr(pygame.mixer.music, "unload"):
+                    try:
+                        pygame.mixer.music.unload()
+                    except Exception:
+                        pass
+            if getattr(self, "lbl_status", None) and "미리듣기 재생 중" in self.lbl_status.text():
+                self.lbl_status.setText("⏹ 미리듣기를 정지했습니다.")
+        except Exception:
+            pass
+
+    def reject(self):
+        self.stop_preview()
+        super().reject()
+
+    def accept(self):
+        self.stop_preview()
+        super().accept()
+
+    def closeEvent(self, event):
+        self.stop_preview()
+        super().closeEvent(event)
 
     def start_generation(self, target: str = "timeline"):
         self.save_table_changes_to_memory()
@@ -1817,9 +2604,12 @@ class WarmupDialog(QDialog):
         params = {
             "sport_type": sport_type,
             "language": lang,
+            "lang_order": self.get_current_lang_order(),
             "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
             "tempo_bpm": self.slider_tempo.value(),
-            "signal_type": self.combo_signal.currentData() or "bell",
+            "beat_8count_sec": self.get_beat_8count_sec(),
+            "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
             "start_cue": self.txt_start_cue.text().strip(),
             "end_cue": self.txt_end_cue.text().strip(),

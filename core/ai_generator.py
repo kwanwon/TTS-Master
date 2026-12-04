@@ -1057,25 +1057,30 @@ class AIGenerator:
                 "예시: '양손 허리 짚고 목을 위아래로 부드럽게 움직여 줍니다! 시작!'"
             ),
             "en_1": (
-                "영어 최하(입문·유치부) 모드입니다. 한국어 동작 설명 뒤에 아주 쉬운 영단어 1~2개만 순수 영문 알파벳으로 붙이세요.\n"
-                "콩글리시 한글 표기('핸즈', '레프트' 등)는 절대 쓰지 마세요!\n"
-                "예시: '목 위아래로 움직이기! Up, down!'"
+                "영어 최하(한·영 · 아주 천천히) 모드입니다. 실제 미국 도장·미8군 체조에서 매일 쓰는 쉬운 기본 영어를 사용하세요.\n"
+                "한국어 설명 뒤에 손·발 위치와 방향을 가장 쉽고 자연스러운 현장 영어로 이어서 설명합니다. 콩글리시 한글 표기 금지.\n"
+                "예시(instruction_lang): '양손 허리 짚고 목 위아래! Put your hands on your hips. Look up, look down.'"
             ),
             "en_2": (
-                "영어 하(초등 저학년) 모드입니다. 한국어 설명 뒤에 아주 짧은 2~4단어 생활 영어 구절을 붙이세요.\n"
-                "예시: '양손 무릎 위에 대고 굽혀펴기! Bend your knees!'"
+                "영어 하(한·영 · 천천히) 모드입니다. en_1과 같은 익숙한 미국 현장 실전 영어를 쓰되 한국어 설명과 함께 명확하게 안내하세요.\n"
+                "예시(instruction_lang): '양손 허리 대고 목 위아래로 움직여요! Put your hands on your hips. Move your head up and down.'"
             ),
             "en_3": (
-                "영어 중(초등 고학년) 모드입니다. 한국어 요약 뒤에 쉽고 자연스러운 현장 코칭 영어 문장을 붙이세요.\n"
-                "예시: '목 위아래 스트레칭! Move your neck up and down slowly!'"
+                "영어 중(한·영 · 보통 속도) 모드입니다. 짧은 한국어 힌트 뒤에 익숙해진 현장 실전 영어 문장으로 이어집니다.\n"
+                "예시(instruction_lang): '목 위아래! Put your hands on your hips, and move your head up and down slowly.'"
             ),
             "en_4": (
-                "영어 상(중고등부) 모드입니다. 한국어 없이 쉽고 명확한 100% 원어민 현장 코칭 영어로 작성하세요.\n"
-                "예시: 'Hands on your hips! Look up and down slowly! Ready, go!'"
+                "영어 중상(100% 영어 · 천천히) 모드입니다. 한국어 없이 위 단계에서 아이들이 계속 들어 익숙해진 쉬운 미국 현장 실전 영어로만 작성하세요.\n"
+                "어려운 의학·해부학 단어(cervical, flexion, gastrocnemius, plyometric 등)는 절대 쓰지 마세요!\n"
+                "예시(instruction_lang): 'Put your hands on your hips. Move your head up and down slowly. Ready, go!'"
             ),
             "en_5": (
-                "영어 최상(선수·국제반) 모드입니다. 해부학적·스포츠 과학적 포인트가 담긴 전문적인 100% 원어민 코칭 영어로 작성하세요.\n"
-                "예시: 'Controlled cervical flexion and extension—keep shoulders relaxed and lift tall! Ready, go!'"
+                "영어 상(100% 영어 · 보통 속도) 모드입니다. 한국어 없이 위 단계에서 익숙해진 같은 실전 영어를 자연스러운 보통 속도로 작성하세요. 의학·해부학 용어 절대 금지!\n"
+                "예시(instruction_lang): 'Put your hands on your hips. Move your head up and down smoothly. Ready, go!'"
+            ),
+            "en_6": (
+                "영어 최상(100% 영어 · 원어민 속도) 모드입니다. 새로운 어려운 단어로 바꾸지 말고, 같은 실전 현장 영어 표현(hands on hips, spread your legs 등)을 활기차고 자연스럽게 쓰세요. 의학·해부학 용어 절대 금지!\n"
+                "예시(instruction_lang): 'Put your hands on your hips! Move your head up and down smoothly. Ready, go!'"
             ),
         }
         level_guide = level_guides.get(lg, level_guides["en_2"])
@@ -1102,7 +1107,7 @@ class AIGenerator:
 3. {sport_rule}
 4. refine_mode가 요청되거나 기존 표 목록이 주어진 경우, 사범님이 수정한 한글 동작 순서와 구성을 그대로 유지하면서 선택된 난이도({lg})의 영어 명칭과 멘트를 1:1로 완벽히 맞춰주세요.
 5. count_type은 반드시 다음 중 하나만 사용하세요:
-   "8count_x2", "8count_x4", "forward_back_8count", "cadence_10reps", "reps_3x1", "single_rep_10", "hold_10s", "hold_15s", "hold_30s", "bridge_pattern", "breathing", "cue_only"
+   "8count_x2", "8count_x2_normal", "8count_x2_slow", "8count_x4", "forward_back_8count", "cadence_10reps", "reps_3x1_fast", "reps_3x1", "reps_3x1_slow", "single_rep_10", "hold_10s", "hold_15s", "hold_30s", "bridge_pattern", "breathing", "cue_only"
 6. section은 반드시 다음 중 하나만 사용하세요:
    "sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"
 7. JSON 문자열 값 내부에 큰따옴표(")를 중복으로 넣지 마세요.
@@ -1172,8 +1177,10 @@ class AIGenerator:
 
         valid_sections = {"sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"}
         valid_counts = {
-            "8count_x2", "8count_x4", "forward_back_8count", "cadence_10reps",
-            "reps_3x1", "single_rep_10", "hold_10s", "hold_15s", "hold_30s",
+            "8count_x2", "8count_x2_normal", "8count_x2_slow",
+            "8count_x4", "forward_back_8count", "cadence_10reps",
+            "reps_3x1_fast", "reps_3x1", "reps_3x1_slow",
+            "single_rep_10", "hold_10s", "hold_15s", "hold_30s",
             "bridge_pattern", "breathing", "cue_only",
         }
 
@@ -1217,12 +1224,14 @@ class AIGenerator:
                 "instruction_en_3": inst_lang if lg == "en_3" else f"{inst_kr} {name_en}!",
                 "instruction_en_4": inst_lang if lg == "en_4" else name_en,
                 "instruction_en_5": inst_lang if lg == "en_5" else name_en,
+                "instruction_en_6": inst_lang if lg == "en_6" else name_en,
                 "short_cue_kr": f"{name_kr}, 시작!",
                 "short_cue_en_1": short_cue if lg == "en_1" else f"{name_kr}! {name_en}!",
                 "short_cue_en_2": short_cue if lg == "en_2" else f"{name_kr}! {name_en}!",
                 "short_cue_en_3": short_cue if lg == "en_3" else f"{name_kr}! {name_en}!",
                 "short_cue_en_4": short_cue if lg == "en_4" else f"{name_en}, go!",
-                "short_cue_en_5": short_cue if lg == "en_5" else f"{name_en}, begin!",
+                "short_cue_en_5": short_cue if lg == "en_5" else f"{name_en}, go!",
+                "short_cue_en_6": short_cue if lg == "en_6" else f"{name_en}, begin!",
                 "count_type": ctype,
                 "default_duration_sec": float(it.get("default_duration_sec") or 16.0),
                 "wait_after_sec": float(it.get("wait_after_sec") or 0.0),
@@ -1237,6 +1246,73 @@ class AIGenerator:
             "start_cue": start_cue,
             "end_cue": end_cue,
             "movements": normalized_moves,
+        }
+
+    def translate_single_warmup_movement(
+        self,
+        name_kr: str,
+        instruction_kr: str,
+        short_cue_kr: str = "",
+        lang_mode: str = "en_2",
+        sport_type: str = "hapkido",
+    ) -> dict:
+        """
+        Translates/adapts a single warmup movement's edited Korean name & cue into the requested
+        English difficulty tier (en_1 ~ en_5).
+        Returns dict: {"name_en": str, "instruction": str, "short_cue": str}
+        """
+        from core.warmup_engine import normalize_lang_code
+
+        lg = normalize_lang_code(lang_mode)
+        if lg == "kr":
+            lg = "en_2"
+
+        level_guides = {
+            "en_1": "영어 최하(한·영 · 아주 천천히): 실제 미국 체육관·도장에서 쓰는 쉬운 기본 영어(Put your hands on your hips, Spread your legs wide 등)로 한국어와 함께 작성하세요. 어려운 단어·콩글리시 금지. short_cue는 짧게.",
+            "en_2": "영어 하(한·영 · 천천히): 같은 쉬운 미국 현장 영어로 손·발 위치와 방향을 한국어와 함께 명확히 작성하세요. short_cue는 짧게.",
+            "en_3": "영어 중(한·영 · 보통 속도): 짧은 한국어 힌트 뒤 익숙한 미국 현장 실전 영어 문장으로 작성하세요. short_cue는 짧게.",
+            "en_4": "영어 중상(100% 영어 · 천천히): 한국어 없이 아이들이 반복해 들어 익숙한 쉬운 미국 현장 영어로만 작성하세요. 의학/해부학 용어(cervical, flexion, gastrocnemius 등) 절대 금지!",
+            "en_5": "영어 상(100% 영어 · 보통 속도): 한국어 없이 같은 쉬운 미국 현장 실전 영어를 자연스러운 보통 속도로 작성하세요. 의학/해부학 용어 절대 금지!",
+            "en_6": "영어 최상(100% 영어 · 원어민 속도): 어려운 전문용어 대신 같은 익숙한 실전 현장 영어를 활기차게 작성하세요. 의학/해부학 용어 절대 금지!",
+        }
+        guide = level_guides.get(lg, level_guides["en_2"])
+
+        system_prompt = f"""당신은 무도·음악줄넘기 체육관의 이중언어 오디오 코칭 전문가입니다.
+사범님이 수정한 1개 동작의 한글 명칭·지시어를 아래 난이도 기준에 맞춰 정확히 영어 명칭과 구령으로 맞춰주세요.
+
+[난이도 기준: {lg}]
+- {guide}
+- 콩글리시 한글 표기('핸즈', '레프트' 등) 금지.
+- '도장', '기립' 단어 금지.
+
+[반드시 아래 JSON 객체 형식으로만 응답하세요]
+{{
+  "name_en": "간결한 영문 동작명",
+  "instruction": "자세 설명 포함 모드용 멘트 ({lg} 기준)",
+  "short_cue": "명칭만 빠르게 진행할 때의 짧은 멘트 ({lg} 기준)"
+}}"""
+
+        user_msg = (
+            f"[종목]: {'음악줄넘기용' if sport_type == 'jump_rope' else '합기도용'}\n"
+            f"[동작 명칭(한글)]: {name_kr.strip()}\n"
+            f"[사범 지도 멘트(한글)]: {instruction_kr.strip()}\n"
+            f"[짧은 구령(한글)]: {(short_cue_kr or name_kr).strip()}"
+        )
+
+        raw_resp = self._call_llm(
+            system_prompt,
+            user_msg,
+            max_tokens=500,
+            temperature=0.35,
+            response_format={"type": "json_object"},
+        )
+        cleaned = re.sub(r"^```(?:json)?\s*", "", raw_resp.strip(), flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned.strip())
+        parsed = self.robust_json_loads(cleaned)
+        return {
+            "name_en": str(parsed.get("name_en") or "").strip(),
+            "instruction": str(parsed.get("instruction") or "").strip(),
+            "short_cue": str(parsed.get("short_cue") or "").strip(),
         }
 
     @staticmethod

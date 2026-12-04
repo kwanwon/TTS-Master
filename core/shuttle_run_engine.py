@@ -60,6 +60,75 @@ class ShuttleRunEngine:
         20: {"name": "20m (야외 공인)", "val": 20.0}
     }
 
+    @staticmethod
+    def _number_to_ko_sino(num: int) -> str:
+        """Converts positive integer (1..999+) to Sino-Korean word."""
+        if num <= 0:
+            return str(num)
+        if num >= 1000:
+            return str(num)
+        digits = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"]
+        parts: List[str] = []
+        hundreds, rem = divmod(num, 100)
+        if hundreds:
+            parts.append("백" if hundreds == 1 else f"{digits[hundreds]}백")
+        tens, ones = divmod(rem, 10)
+        if tens:
+            parts.append("십" if tens == 1 else f"{digits[tens]}십")
+        if ones:
+            parts.append(digits[ones])
+        return "".join(parts)
+
+    @classmethod
+    def _number_to_ko_native(cls, num: int) -> str:
+        """Converts 1..99 to native Korean ('하나'..'아흔아홉') and >=100 to Sino-Korean."""
+        if num <= 0:
+            return str(num)
+        if num >= 100:
+            return cls._number_to_ko_sino(num)
+        ones_map = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
+        tens_map = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"]
+        tens, ones = divmod(num, 10)
+        return f"{tens_map[tens]}{ones_map[ones]}"
+
+    @staticmethod
+    def _number_to_en(num: int) -> str:
+        """Converts positive integer (1..999) to crisp English word."""
+        if num <= 0 or num >= 1000:
+            return str(num)
+        ones = [
+            "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+            "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+            "seventeen", "eighteen", "nineteen",
+        ]
+        tens = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+        parts: List[str] = []
+        hundreds, rem = divmod(num, 100)
+        if hundreds:
+            parts.append(f"{ones[hundreds]} hundred")
+        if rem > 0:
+            if rem < 20:
+                parts.append(ones[rem])
+            else:
+                t, o = divmod(rem, 10)
+                parts.append(f"{tens[t]}-{ones[o]}" if o else tens[t])
+        out = " ".join(parts)
+        return out[:1].upper() + out[1:] if out else str(num)
+
+    @classmethod
+    def format_lap_number_text(cls, num: int, mode: str = "ko_native") -> str:
+        """Formats cumulative shuttle lap number for clear TTS measurement cues."""
+        if mode == "en":
+            return f"{cls._number_to_en(num)}!"
+        if mode == "ko_sino":
+            return f"{cls._number_to_ko_sino(num)}!"
+        return f"{cls._number_to_ko_native(num)}!"
+
+    @classmethod
+    def count_total_shuttles(cls, schedule: List[Dict[str, Any]]) -> int:
+        """Returns total cumulative shuttles across all scheduled stages."""
+        return sum(int(st.get("shuttles", 0) or 0) for st in schedule)
+
     @classmethod
     def calculate_stage_schedule(
         cls,
@@ -73,7 +142,8 @@ class ShuttleRunEngine:
         countdown_delay_sec: float = 1.0,
         signal_duration_sec: float = 0.25,
         cue_post_gap_sec: float = 0.35,
-        intro_duration_sec: float = 0.0
+        intro_duration_sec: float = 0.0,
+        lap_count_reserve_sec: float = 0.0,
     ) -> List[Dict[str, Any]]:
         """
         Calculates exact beep timestamps and voice cues for each stage.
@@ -142,13 +212,20 @@ class ShuttleRunEngine:
                 if stage_cue_dur > 0:
                     center_time = last_beep + (interval_sec / 2.0)
                     calculated_cue_time = round(center_time - (stage_cue_dur / 2.0), 2)
-                    # 앞뒤 비프음과 절대 겹치지 않도록 안전 여백 보장
-                    min_cue_time = round(last_beep + signal_duration_sec + 0.35, 2)
+                    # 앞뒤 비프음 및 직전 누적 숫자 구령과 절대 겹치지 않도록 안전 여백 보장
+                    if lap_count_reserve_sec > 0:
+                        min_cue_time = round(last_beep + signal_duration_sec + lap_count_reserve_sec + 0.25, 2)
+                    else:
+                        min_cue_time = round(last_beep + signal_duration_sec + 0.35, 2)
                     max_cue_time = round((last_beep + interval_sec) - stage_cue_dur - 0.35, 2)
                     if max_cue_time >= min_cue_time:
                         stage_cue_time = max(min_cue_time, min(calculated_cue_time, max_cue_time))
                     else:
-                        stage_cue_time = round(last_beep + max(0.2, (interval_sec - stage_cue_dur) / 2.0), 2)
+                        fallback_time = round(
+                            last_beep + signal_duration_sec + (lap_count_reserve_sec + 0.10 if lap_count_reserve_sec > 0 else max(0.2, (interval_sec - stage_cue_dur) / 2.0)),
+                            2,
+                        )
+                        stage_cue_time = min(fallback_time, round((last_beep + interval_sec) - 0.10, 2))
                 else:
                     stage_cue_time = None
 

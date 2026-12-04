@@ -5,6 +5,7 @@ stages, BGM, signal sound, auto-ducking, and stage transition voice cues.
 """
 
 import os
+import io
 import sys
 import re
 import uuid
@@ -25,6 +26,7 @@ from core.shuttle_run_engine import ShuttleRunEngine
 from utils.effects_generator import ensure_default_effects
 import utils.edge_tts_patch  # Microsoft Edge-TTS 2026 엔드포인트 패치
 from pydub import AudioSegment
+from pydub.effects import normalize
 from pydub.silence import detect_leading_silence
 
 
@@ -58,6 +60,21 @@ def trim_audio_silence(seg: AudioSegment, threshold: float = -52.0) -> AudioSegm
         end_idx = max(safe_lead + 80, len(seg) - safe_trail)
         trimmed = seg[safe_lead:end_idx]
         return trimmed if len(trimmed) >= 80 else seg
+    except Exception:
+        return seg
+
+
+def trim_lap_count_audio(seg: AudioSegment, threshold: float = -42.0) -> AudioSegment:
+    """측정용 누적 숫자('하나!', 'One!' 등) 앞뒤 공백을 짧게 자르고 피크 노멀라이즈해 또렷하게 유지."""
+    try:
+        lead = detect_leading_silence(seg, silence_threshold=threshold)
+        trail = detect_leading_silence(seg.reverse(), silence_threshold=threshold)
+        safe_lead = max(0, lead - 20)
+        safe_trail = max(0, trail - 45)
+        end_idx = max(safe_lead + 80, len(seg) - safe_trail)
+        trimmed = seg[safe_lead:end_idx]
+        base = trimmed if len(trimmed) >= 80 else seg
+        return normalize(base, headroom=0.8)
     except Exception:
         return seg
 
@@ -151,6 +168,9 @@ class ShuttleRunWorker(QThread):
             intro_text = self.config.get("intro_text", "").strip()
             cue_style = self.config.get("cue_style", "auto")
             duck_mode = self.config.get("duck_mode", "voice_only")
+            lap_count_enabled = bool(self.config.get("lap_count_enabled", True))
+            lap_count_style = self.config.get("lap_count_style", "ko_native")
+            lap_count_boost_db = float(self.config.get("lap_count_boost_db", 3.5))
 
             voice_durations = {}
             voice_files = {}
@@ -213,7 +233,6 @@ class ShuttleRunWorker(QThread):
                     print(f"[Shuttle] Prep TTS fail: {e_intro}")
                     if os.name == 'posix':
                         try:
-                            import subprocess
                             tmp_aiff = intro_path.replace(".wav", ".aiff")
                             res = subprocess.run(["say", "-v", "Yuna", "-o", tmp_aiff, full_prep_text], check=False, timeout=10)
                             if res.returncode == 0 and os.path.exists(tmp_aiff):
@@ -227,7 +246,6 @@ class ShuttleRunWorker(QThread):
                             print(f"[Shuttle] Intro say fallback fail: {e_say_intro}")
                     elif os.name == 'nt':
                         try:
-                            import subprocess
                             safe_txt = full_prep_text.replace("'", " ").replace('"', ' ')
                             ps_cmd = (
                                 "Add-Type -AssemblyName System.Speech; "
@@ -276,7 +294,6 @@ class ShuttleRunWorker(QThread):
                                 await asyncio.sleep(0.15)
                         if seg is None and os.name == 'posix':
                             try:
-                                import subprocess
                                 tmp_aiff = os.path.join("projects", "temp_tts", f"cd_word_{uuid.uuid4().hex[:4]}.aiff")
                                 say_voice = "Yuna" if "ko" in voice else "Samantha"
                                 res = subprocess.run(["say", "-v", say_voice, "-o", tmp_aiff, w], check=False, timeout=5)
@@ -288,7 +305,6 @@ class ShuttleRunWorker(QThread):
                                 pass
                         elif seg is None and os.name == 'nt':
                             try:
-                                import subprocess
                                 tmp_wav = os.path.join("projects", "temp_tts", f"cd_word_{uuid.uuid4().hex[:4]}.wav")
                                 safe_w = w.replace("'", " ")
                                 ps_cmd = (
@@ -391,47 +407,54 @@ class ShuttleRunWorker(QThread):
                     cd_duration = len(countdown_audio) / 1000.0
                     cd_file = countdown_path
 
-            # C. 단계별 구령 텍스트 맵 및 성우/배속 배정 ("시작" 단어 원천 제거 및 영어 본토 발음 지원)
+            # C. 단계별 구령 텍스트 맵 및 성우/배속 배정 ("시작" 단어 제거 + 한국어 일단계/일단 발음 고정)
             cue_voice = voice_id
             if cue_style == "en_level":
                 cue_text_map = {s: f"Level {s}!" for s in range(1, target_stages + 1)}
+                tts_cue_text_map = dict(cue_text_map)
                 cue_rate = "+20%"
                 cue_voice = en_voice
             elif cue_style == "en_num":
                 en_num_words = {1: "One!", 2: "Two!", 3: "Three!", 4: "Four!", 5: "Five!", 6: "Six!", 7: "Seven!", 8: "Eight!", 9: "Nine!", 10: "Ten!", 11: "Eleven!", 12: "Twelve!", 13: "Thirteen!", 14: "Fourteen!", 15: "Fifteen!"}
                 cue_text_map = {s: en_num_words.get(s, f"{s}!") for s in range(1, target_stages + 1)}
+                tts_cue_text_map = dict(cue_text_map)
                 cue_rate = "+25%"
                 cue_voice = en_voice
             elif cue_style == "dan" or (cue_style == "auto" and distance <= 5.0):
                 cue_text_map = {s: f"{s}단!" for s in range(1, target_stages + 1)}
+                tts_cue_text_map = {s: f"{ShuttleRunEngine._number_to_ko_sino(s)}단!" for s in range(1, target_stages + 1)}
                 cue_rate = "+35%"
             elif cue_style == "num":
                 cue_text_map = {s: f"{s}!" for s in range(1, target_stages + 1)}
+                tts_cue_text_map = {s: f"{ShuttleRunEngine._number_to_ko_sino(s)}!" for s in range(1, target_stages + 1)}
                 cue_rate = "+35%"
-            else:  # stage (표준 단계) - "시작" 단어 완전 제거! 오직 "1단계!", "2단계!"로만 구령
+            else:  # stage (표준 단계) - 한단계 오독 방지를 위해 명시적 한자어("일단계!", "이단계!") 합성
                 cue_text_map = {s: f"{s}단계!" for s in range(1, target_stages + 1)}
+                tts_cue_text_map = {s: f"{ShuttleRunEngine._number_to_ko_sino(s)}단계!" for s in range(1, target_stages + 1)}
                 cue_rate = "+20%"
 
             cue_cache_dir = os.path.join("projects", "temp_tts", "cue_cache")
             os.makedirs(cue_cache_dir, exist_ok=True)
 
             if use_voice:
+                import time as _time
                 for st in range(1, target_stages + 1):
                     pct = 15 + int(35 * (st / target_stages))
                     text = cue_text_map[st]
+                    tts_text = tts_cue_text_map[st]
                     self.progress.emit(pct, f"{st}단계 음성 구령 생성 중 ({text})...")
 
-                    safe_cue_name = f"{cue_voice}_{cue_style}_{st}_{abs(hash(text))}.wav"
+                    safe_cue_name = f"v2_{cue_voice}_{cue_style}_{st}_{abs(hash(tts_text))}.wav"
                     cached_cue_path = os.path.join(cue_cache_dir, safe_cue_name)
                     v_path = os.path.join("projects", "temp_tts", f"shuttle_stage_{st}_{uuid.uuid4().hex[:6]}.wav")
 
                     generated = False
                     if os.path.exists(cached_cue_path) and os.path.getsize(cached_cue_path) > 1000:
-                        import shutil
                         shutil.copy(cached_cue_path, v_path)
                         generated = True
                     else:
-                        for attempt in range(3):
+                        cue_backoff = [0.4, 0.8, 1.5, 2.5]
+                        for attempt in range(5):
                             try:
                                 async def _gen(t, v, p, r):
                                     comm = edge_tts.Communicate(t, v, rate=r)
@@ -444,42 +467,35 @@ class ShuttleRunWorker(QThread):
                                         if os.path.exists(tmp_stage_mp3):
                                             os.remove(tmp_stage_mp3)
 
-                                asyncio.run(_gen(text, cue_voice, v_path, cue_rate))
+                                asyncio.run(_gen(tts_text, cue_voice, v_path, cue_rate))
                                 if os.path.exists(v_path) and os.path.getsize(v_path) > 500:
                                     generated = True
-                                    import shutil
                                     shutil.copy(v_path, cached_cue_path)
                                     break
                             except Exception as e_voice:
-                                print(f"[Shuttle] Edge-TTS direct fail (stage {st}, attempt {attempt+1}): {e_voice}")
-                                import time
-                                time.sleep(0.2)
+                                print(f"[Shuttle] Edge-TTS direct fail (stage {st}, attempt {attempt+1}/5): {e_voice}")
+                                if attempt < len(cue_backoff):
+                                    _time.sleep(cue_backoff[attempt])
 
                         if not generated and os.name == 'posix':
                             try:
-                                import subprocess
                                 tmp_aiff = v_path.replace(".wav", ".aiff")
                                 say_voice = "Yuna" if "ko" in cue_voice else "Samantha"
-                                res = subprocess.run(["say", "-v", say_voice, "-o", tmp_aiff, text], check=False, timeout=5)
+                                res = subprocess.run(["say", "-v", say_voice, "-o", tmp_aiff, tts_text], check=False, timeout=5)
                                 if res.returncode == 0 and os.path.exists(tmp_aiff):
                                     seg = trim_audio_silence(AudioSegment.from_file(tmp_aiff))
                                     seg.export(v_path, format="wav")
                                     if os.path.exists(tmp_aiff):
                                         os.remove(tmp_aiff)
                                     generated = True
-                                    import shutil
                                     shutil.copy(v_path, cached_cue_path)
                             except Exception as e_say:
                                 print(f"[Shuttle] say fallback fail: {e_say}")
 
-                        # Windows SAPI 음성 합성 폴백 (SAPI 고유의 '1단계' -> '하나단계' 어색한 발음 완전 퇴치)
+                        # Windows SAPI 음성 합성 폴백
                         if not generated and os.name == 'nt':
                             try:
-                                import subprocess
-                                num_ko = {'1':'일', '2':'이', '3':'삼', '4':'사', '5':'오', '6':'육', '7':'칠', '8':'팔', '9':'구', '10':'십'}
-                                safe_txt = re.sub(r'(?<!\d)([1-9]|10)단계', lambda m: f"{num_ko.get(m.group(1), m.group(1))}단계", text)
-                                safe_txt = re.sub(r'(?<!\d)([1-9]|10)단', lambda m: f"{num_ko.get(m.group(1), m.group(1))}단", safe_txt)
-                                safe_txt = safe_txt.replace("'", " ").replace('"', ' ')
+                                safe_txt = tts_text.replace("'", " ").replace('"', ' ')
                                 ps_cmd = (
                                     "Add-Type -AssemblyName System.Speech; "
                                     "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -494,7 +510,6 @@ class ShuttleRunWorker(QThread):
                                 )
                                 if res.returncode == 0 and os.path.exists(v_path) and os.path.getsize(v_path) > 300:
                                     generated = True
-                                    import shutil
                                     shutil.copy(v_path, cached_cue_path)
                             except Exception as e_sapi:
                                 print(f"[Shuttle] Windows SAPI fallback fail: {e_sapi}")
@@ -507,14 +522,15 @@ class ShuttleRunWorker(QThread):
 
                 # D. 셔틀런 완주 종료 안내 방송 (아웃트로 멘트) 생성
                 self.progress.emit(52, "셔틀런 완주 및 종료 안내 멘트 생성 중...")
+                sino_stages = ShuttleRunEngine._number_to_ko_sino(target_stages)
                 if cue_style in ("en_level", "en_num"):
                     outro_text = "Target stage complete! Shuttle run test finished. Excellent work everyone, catch your breath and rest!"
                     outro_voice = en_voice
                 elif cue_style == "dan":
-                    outro_text = f"목표 {target_stages}단 완주! 모든 셔틀런 측정이 종료되었습니다. 모두 수고하셨습니다! 물 한잔 마시고 호흡을 가다듬으세요."
+                    outro_text = f"목표 {sino_stages}단 완주! 모든 셔틀런 측정이 종료되었습니다. 모두 수고하셨습니다! 물 한잔 마시고 호흡을 가다듬으세요."
                     outro_voice = voice_id
                 else:
-                    outro_text = f"목표 {target_stages}단계 완주! 모든 셔틀런 측정이 종료되었습니다. 모두 수고하셨습니다! 물 한잔 마시고 호흡을 가다듬으세요."
+                    outro_text = f"목표 {sino_stages}단계 완주! 모든 셔틀런 측정이 종료되었습니다. 모두 수고하셨습니다! 물 한잔 마시고 호흡을 가다듬으세요."
                     outro_voice = voice_id
 
                 safe_outro_name = f"outro_{outro_voice}_{abs(hash(outro_text))}.wav"
@@ -523,7 +539,6 @@ class ShuttleRunWorker(QThread):
 
                 outro_generated = False
                 if os.path.exists(cached_outro_path) and os.path.getsize(cached_outro_path) > 1000:
-                    import shutil
                     shutil.copy(cached_outro_path, outro_v_path)
                     outro_generated = True
                 else:
@@ -543,7 +558,6 @@ class ShuttleRunWorker(QThread):
                             asyncio.run(_gen_outro(outro_text, outro_voice, outro_v_path))
                             if os.path.exists(outro_v_path) and os.path.getsize(outro_v_path) > 500:
                                 outro_generated = True
-                                import shutil
                                 shutil.copy(outro_v_path, cached_outro_path)
                                 break
                         except Exception as e_outro:
@@ -553,7 +567,6 @@ class ShuttleRunWorker(QThread):
 
                     if not outro_generated and os.name == 'posix':
                         try:
-                            import subprocess
                             tmp_aiff = outro_v_path.replace(".wav", ".aiff")
                             say_voice = "Yuna" if "ko" in outro_voice else "Samantha"
                             res = subprocess.run(["say", "-v", say_voice, "-o", tmp_aiff, outro_text], check=False, timeout=6)
@@ -563,7 +576,6 @@ class ShuttleRunWorker(QThread):
                                 if os.path.exists(tmp_aiff):
                                     os.remove(tmp_aiff)
                                 outro_generated = True
-                                import shutil
                                 shutil.copy(outro_v_path, cached_outro_path)
                         except Exception as e_say:
                             print(f"[Shuttle] Outro say fallback fail: {e_say}")
@@ -571,7 +583,6 @@ class ShuttleRunWorker(QThread):
                     # Windows SAPI 음성 합성 폴백 (아웃트로)
                     if not outro_generated and os.name == 'nt':
                         try:
-                            import subprocess
                             num_ko = {'1':'일', '2':'이', '3':'삼', '4':'사', '5':'오', '6':'육', '7':'칠', '8':'팔', '9':'구', '10':'십'}
                             safe_txt = re.sub(r'(?<!\d)([1-9]|10)단계', lambda m: f"{num_ko.get(m.group(1), m.group(1))}단계", outro_text)
                             safe_txt = re.sub(r'(?<!\d)([1-9]|10)단', lambda m: f"{num_ko.get(m.group(1), m.group(1))}단", safe_txt)
@@ -590,7 +601,6 @@ class ShuttleRunWorker(QThread):
                             )
                             if res.returncode == 0 and os.path.exists(outro_v_path) and os.path.getsize(outro_v_path) > 300:
                                 outro_generated = True
-                                import shutil
                                 shutil.copy(outro_v_path, cached_outro_path)
                         except Exception as e_sapi:
                             print(f"[Shuttle] Outro Windows SAPI fallback fail: {e_sapi}")
@@ -600,10 +610,120 @@ class ShuttleRunWorker(QThread):
                     outro_voice_dur = len(AudioSegment.from_file(outro_v_path)) / 1000.0
                     outro_voice_text = outro_text
 
+            # D-2. 누적 왕복 횟수 숫자 카운트 (1, 2, 3... / One, Two, Three...) 일괄 생성
+            lap_files: Dict[int, str] = {}
+            lap_durations: Dict[int, float] = {}
+            lap_texts: Dict[int, str] = {}
+            sig_dur = len(signal_audio) / 1000.0
+
+            if lap_count_enabled:
+                pre_schedule = ShuttleRunEngine.calculate_stage_schedule(
+                    distance=distance,
+                    preset_key=preset_key,
+                    target_stages=target_stages,
+                    stage_duration_sec=60.0,
+                )
+                total_laps = ShuttleRunEngine.count_total_shuttles(pre_schedule)
+                if total_laps > 0:
+                    lap_voice = en_voice if lap_count_style == "en" else voice_id
+                    lap_rate = "+15%"
+                    lap_cache_tag = f"{lap_voice}_{lap_count_style}_{lap_rate.replace('+', 'p').replace('%', '')}"
+                    lap_cache_dir = os.path.join("projects", "temp_tts", "lap_count_cache", lap_cache_tag)
+                    os.makedirs(lap_cache_dir, exist_ok=True)
+
+                    missing_laps: List[tuple] = []
+                    for lap_n in range(1, total_laps + 1):
+                        l_txt = ShuttleRunEngine.format_lap_number_text(lap_n, lap_count_style)
+                        lap_texts[lap_n] = l_txt
+                        cached_lap = os.path.join(lap_cache_dir, f"lap_{lap_n:03d}.wav")
+                        if os.path.exists(cached_lap) and os.path.getsize(cached_lap) > 500:
+                            lap_files[lap_n] = cached_lap
+                            lap_durations[lap_n] = len(AudioSegment.from_file(cached_lap)) / 1000.0
+                        else:
+                            missing_laps.append((lap_n, l_txt, cached_lap))
+
+                    if missing_laps:
+                        self.progress.emit(53, f"누적 횟수 숫자 구령 생성 중... (0/{len(missing_laps)})")
+
+                        async def _gen_all_laps() -> None:
+                            sem = asyncio.Semaphore(3)
+                            done_cnt = 0
+
+                            async def _one_lap(lap_n: int, txt: str, dst_wav: str) -> None:
+                                nonlocal done_cnt
+                                async with sem:
+                                    await asyncio.sleep(0.06 * (lap_n % 3))
+                                    ok = False
+                                    backoff = [0.4, 0.8, 1.5, 2.5]
+                                    for att in range(5):
+                                        tmp_mp3 = dst_wav.replace(".wav", f"_{uuid.uuid4().hex[:5]}.mp3")
+                                        try:
+                                            comm = edge_tts.Communicate(txt, lap_voice, rate=lap_rate)
+                                            await comm.save(tmp_mp3)
+                                            if os.path.exists(tmp_mp3) and os.path.getsize(tmp_mp3) > 100:
+                                                raw_seg = AudioSegment.from_file(tmp_mp3)
+                                                trim_lap_count_audio(raw_seg).export(dst_wav, format="wav")
+                                                ok = True
+                                                break
+                                        except Exception as e_lap:
+                                            print(f"[Shuttle] Lap {lap_n} attempt {att + 1}/5 fail ({txt}): {e_lap}")
+                                            if att < len(backoff):
+                                                await asyncio.sleep(backoff[att])
+                                        finally:
+                                            if os.path.exists(tmp_mp3):
+                                                try:
+                                                    os.remove(tmp_mp3)
+                                                except Exception:
+                                                    pass
+                                    if not ok and os.name == "posix":
+                                        try:
+                                            tmp_aiff = dst_wav.replace(".wav", f"_{uuid.uuid4().hex[:4]}.aiff")
+                                            say_v = "Samantha" if lap_count_style == "en" else "Yuna"
+                                            r_say = subprocess.run(["say", "-v", say_v, "-o", tmp_aiff, txt], check=False, timeout=5)
+                                            if r_say.returncode == 0 and os.path.exists(tmp_aiff):
+                                                trim_lap_count_audio(AudioSegment.from_file(tmp_aiff)).export(dst_wav, format="wav")
+                                                ok = os.path.exists(dst_wav) and os.path.getsize(dst_wav) > 300
+                                            if os.path.exists(tmp_aiff):
+                                                os.remove(tmp_aiff)
+                                        except Exception:
+                                            pass
+                                    elif not ok and os.name == "nt":
+                                        try:
+                                            safe_w = txt.replace("'", " ").replace('"', " ")
+                                            ps_cmd = (
+                                                "Add-Type -AssemblyName System.Speech; "
+                                                "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+                                                f"$s.SetOutputToWaveFile('{dst_wav}'); "
+                                                f"$s.Speak('{safe_w}'); "
+                                                "$s.Dispose()"
+                                            )
+                                            r_ps = subprocess.run(
+                                                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+                                                check=False, timeout=8,
+                                                creationflags=0x08000000 if hasattr(subprocess, "CREATE_NO_WINDOW") else 0,
+                                            )
+                                            ok = r_ps.returncode == 0 and os.path.exists(dst_wav) and os.path.getsize(dst_wav) > 200
+                                        except Exception:
+                                            pass
+                                    if ok and os.path.exists(dst_wav):
+                                        lap_files[lap_n] = dst_wav
+                                        lap_durations[lap_n] = len(AudioSegment.from_file(dst_wav)) / 1000.0
+                                    done_cnt += 1
+                                    if done_cnt == len(missing_laps) or done_cnt % 5 == 0:
+                                        self.progress.emit(
+                                            53 + int(2 * done_cnt / max(1, len(missing_laps))),
+                                            f"누적 횟수 숫자 구령 생성 중... ({done_cnt}/{len(missing_laps)})",
+                                        )
+
+                            await asyncio.gather(*(_one_lap(ln, lt, lp) for ln, lt, lp in missing_laps))
+
+                        asyncio.run(_gen_all_laps())
+
             # 3. 셔틀런 단계별 타임스탬프 계산
             # 순서: [준비 안내] ➔ [카운트다운: 쓰리, 투, 원] ➔ (1초 딜레이) ➔ [1단계 구령] ➔ [첫 출발 신호음]
             self.progress.emit(55, "정밀 생체역학 및 비중복 순차 인터벌 스케줄 계산 중...")
-            sig_dur = len(signal_audio) / 1000.0
+            max_lap_dur = min(1.1, max(lap_durations.values())) if (lap_count_enabled and lap_durations) else 0.0
+            lap_reserve = (max_lap_dur + 0.08) if (lap_count_enabled and max_lap_dur > 0) else 0.0
             schedule = ShuttleRunEngine.calculate_stage_schedule(
                 distance=distance,
                 preset_key=preset_key,
@@ -615,7 +735,8 @@ class ShuttleRunWorker(QThread):
                 signal_duration_sec=sig_dur,
                 cue_post_gap_sec=0.20 if distance <= 5.0 else 0.25,
                 intro_duration_sec=intro_duration,
-                countdown_delay_sec=1.0
+                countdown_delay_sec=1.0,
+                lap_count_reserve_sec=lap_reserve,
             )
 
             # 4. 타임라인 클립 데이터 구성 (순차 배치 및 스마트 오토 덕킹 세그먼트 생성)
@@ -667,7 +788,9 @@ class ShuttleRunWorker(QThread):
                 if duck_mode in ("voice_only", "all") and auto_ducking:
                     duck_segments.append((int(c_time * 1000), int((c_time + c_dur) * 1000)))
 
-            # D. 단계별 신호음 및 2단계 이상 음성 구령
+            # D. 단계별 신호음, 2단계 이상 음성 구령 및 누적 횟수 숫자 배치
+            cumulative_lap = 0
+            last_lap_dur = 0.0
             for stage_info in schedule:
                 st = stage_info["stage"]
                 # 2단계 이상 안내 멘트 (또는 음성 없을 시 차임벨)
@@ -686,7 +809,12 @@ class ShuttleRunWorker(QThread):
                         if duck_mode in ("voice_only", "all") and auto_ducking:
                             duck_segments.append((int(c_time * 1000), int((c_time + c_dur) * 1000)))
                     elif not use_voice and stage_bell_audio:
-                        bell_time = max(0.0, stage_info["stage_start_sec"] - 1.2)
+                        bell_reserve = (max_lap_dur + 0.25) if (lap_count_enabled and max_lap_dur > 0) else 0.0
+                        bell_time = max(
+                            round(stage_info["stage_start_sec"] + sig_dur + bell_reserve, 2)
+                            if bell_reserve > 0 else max(0.0, stage_info["stage_start_sec"] - 1.2),
+                            0.0,
+                        )
                         timeline_clips.append({
                             "text": f"[{st}단계] 딩동 차임벨",
                             "file": stage_bell_path,
@@ -698,23 +826,19 @@ class ShuttleRunWorker(QThread):
                         if duck_mode in ("voice_only", "all") and auto_ducking:
                             duck_segments.append((int(bell_time * 1000), int((bell_time + len(stage_bell_audio) / 1000.0) * 1000)))
 
-                # 비프/휘슬 신호음들
-                sig_dur = len(signal_audio) / 1000.0
+                # 비프/휘슬 신호음들 + 누적 횟수 숫자 음성
                 total_beeps = len(stage_info["beeps"])
                 for b_idx, b_time in enumerate(stage_info["beeps"]):
-                    if st == 1:
-                        if b_idx == 0:
-                            lbl = f"[{st}단계-출발] 신호음"
-                        elif b_idx == total_beeps - 1:
-                            lbl = f"[{st}단계-{b_idx}회 완주] 신호음"
-                        else:
-                            lbl = f"[{st}단계-{b_idx}회] 신호음"
+                    is_stage_start_beep = (st == 1 and b_idx == 0)
+                    if is_stage_start_beep:
+                        lbl = f"[{st}단계-출발] 신호음"
                     else:
-                        shuttle_num = b_idx + 1
-                        if shuttle_num == stage_info["shuttles"]:
-                            lbl = f"[{st}단계-{shuttle_num}회 완주] 신호음"
-                        else:
-                            lbl = f"[{st}단계-{shuttle_num}회] 신호음"
+                        cumulative_lap += 1
+                        is_stage_end = (st == 1 and b_idx == total_beeps - 1) or (st > 1 and (b_idx + 1) == stage_info["shuttles"])
+                        lbl = (
+                            f"[{st}단계-누적 {cumulative_lap}회 완주] 신호음"
+                            if is_stage_end else f"[{st}단계-누적 {cumulative_lap}회] 신호음"
+                        )
 
                     timeline_clips.append({
                         "text": lbl,
@@ -724,16 +848,31 @@ class ShuttleRunWorker(QThread):
                         "track": sig_track,
                         "vol": sig_vol_db
                     })
-                    # 전체 덕킹(all)일 때만 비프음에 덕킹 적용! 스마트 덕킹(voice_only) 모드에서는 비프음 덕킹을 생략하여 음악이 끊김 없이 매끄럽게 흐름!
                     if duck_mode == "all" and auto_ducking:
                         s_ms = int(b_time * 1000)
                         e_ms = s_ms + int(sig_dur * 1000) + 120
                         duck_segments.append((s_ms, e_ms))
 
-            # E. 셔틀런 완주 후 종료 안내 멘트 클립 배치 (스샷 2번 종료 멘트 부재 해결)
+                    if not is_stage_start_beep and lap_count_enabled and cumulative_lap in lap_files:
+                        lap_dur = lap_durations.get(cumulative_lap, 0.45)
+                        last_lap_dur = lap_dur
+                        lap_time = round(b_time + sig_dur + 0.05, 2)
+                        timeline_clips.append({
+                            "text": f"[누적 {cumulative_lap}회] {lap_texts[cumulative_lap]}",
+                            "file": lap_files[cumulative_lap],
+                            "time": lap_time,
+                            "duration": lap_dur,
+                            "track": voice_track,
+                            "vol": round(voice_vol_db + lap_count_boost_db, 2),
+                        })
+                        if auto_ducking and duck_mode in ("voice_only", "all"):
+                            duck_segments.append((int(lap_time * 1000), int((lap_time + lap_dur) * 1000)))
+
+            # E. 셔틀런 완주 후 종료 안내 멘트 클립 배치 (마지막 누적 숫자 완료 이후 배치)
             last_beep_end = schedule[-1]["stage_end_sec"]
             if outro_voice_file and os.path.exists(outro_voice_file):
-                outro_time = round(last_beep_end + 1.2, 2)
+                extra_lap_gap = (last_lap_dur + 0.30) if (lap_count_enabled and last_lap_dur > 0) else 0.0
+                outro_time = round(last_beep_end + sig_dur + extra_lap_gap + 1.0, 2)
                 timeline_clips.append({
                     "text": f"[훈련 종료] {outro_voice_text}",
                     "file": outro_voice_file,
@@ -746,7 +885,7 @@ class ShuttleRunWorker(QThread):
                     duck_segments.append((int(outro_time * 1000), int((outro_time + outro_voice_dur + 0.3) * 1000)))
                 total_duration_sec = round(outro_time + outro_voice_dur + 3.0, 2)
             else:
-                total_duration_sec = round(last_beep_end + 5.0, 2)
+                total_duration_sec = round(last_beep_end + sig_dur + last_lap_dur + 5.0, 2)
 
             # 클립들을 시간 순서대로 정렬 (타임라인 상 논리적 순서 보장)
             timeline_clips.sort(key=lambda x: x["time"])
@@ -830,6 +969,9 @@ class ShuttleRunWorker(QThread):
                 "total_duration_sec": total_duration_sec,
                 "distance": distance,
                 "target_stages": target_stages,
+                "total_laps": cumulative_lap,
+                "lap_count_enabled": lap_count_enabled,
+                "lap_count_style": lap_count_style,
                 "level": preset_key,
                 "preset_key": preset_key,
                 "bgm_warnings": bgm_warnings,
@@ -943,6 +1085,7 @@ class ShuttleRunDialog(QDialog):
         self.stage_spin.setValue(8)
         self.stage_spin.setSuffix(" 단계 (기본 8단계 약 8분)")
         self.stage_spin.setFixedWidth(200)
+        self.stage_spin.valueChanged.connect(lambda: self.update_interval_preview())
         stage_layout.addWidget(self.stage_spin)
         stage_layout.addStretch()
         stage_group.setLayout(stage_layout)
@@ -1157,6 +1300,36 @@ class ShuttleRunDialog(QDialog):
         lbl_voice_info.setStyleSheet("color: #0369a1; font-size: 11px; padding-left: 20px; font-weight: 500;")
         opt_layout.addWidget(lbl_voice_info)
 
+        # 누적 왕복 횟수 숫자 카운트 (측정용)
+        self.cb_lap_count = QCheckBox("🔢 누적 왕복 횟수 숫자 카운트 (측정용 · 단계 무관 1, 2, 3... 계속 증가)")
+        self.cb_lap_count.setChecked(True)
+        self.cb_lap_count.setStyleSheet("font-weight: bold; color: #1e3a8a;")
+        opt_layout.addWidget(self.cb_lap_count)
+
+        h_lap_count = QHBoxLayout()
+        h_lap_count.addWidget(QLabel("  🔢 횟수 언어:"))
+        self.combo_lap_count_style = NoScrollComboBox()
+        self.combo_lap_count_style.addItem("🇰🇷 한국어 ('하나!, 둘!, 셋!...' — 100 이상 백, 백일... · 추천)", "ko_native")
+        self.combo_lap_count_style.addItem("🇺🇸 영어 ('One!, Two!, Three!...' — 미국 본토 발음)", "en")
+        self.combo_lap_count_style.addItem("🇰🇷 한국어 단축 ('일!, 이!, 삼!...' — 고속 구간 추천)", "ko_sino")
+        h_lap_count.addWidget(self.combo_lap_count_style, stretch=1)
+
+        h_lap_count.addWidget(QLabel("강조:"))
+        self.combo_lap_boost = NoScrollComboBox()
+        self.combo_lap_boost.addItem("크게 (+3.5 dB · 측정 추천)", 3.5)
+        self.combo_lap_boost.addItem("매우 크게 (+6.0 dB · 넓은 체육관)", 6.0)
+        self.combo_lap_boost.addItem("보통 (+0 dB · 음성 볼륨과 동일)", 0.0)
+        h_lap_count.addWidget(self.combo_lap_boost)
+
+        self.btn_preview_lap = QPushButton("🎧 숫자 미리듣기")
+        self.btn_preview_lap.clicked.connect(self.preview_lap_count_sound)
+        h_lap_count.addWidget(self.btn_preview_lap)
+        opt_layout.addLayout(h_lap_count)
+
+        self.cb_lap_count.toggled.connect(self.combo_lap_count_style.setEnabled)
+        self.cb_lap_count.toggled.connect(self.combo_lap_boost.setEnabled)
+        self.cb_lap_count.toggled.connect(self.btn_preview_lap.setEnabled)
+
         h_track = QHBoxLayout()
         h_track.addWidget(QLabel("🎛️ 타임라인 트랙 배치:"))
         self.combo_track_layout = NoScrollComboBox()
@@ -1220,10 +1393,11 @@ class ShuttleRunDialog(QDialog):
             preset_map = {1: "beginner", 2: "intermediate", 3: "advanced", 4: "pro"}
             preset_key = preset_map.get(age_id, "intermediate")
 
+            target_st = self.stage_spin.value() if hasattr(self, "stage_spin") else 8
             schedule = ShuttleRunEngine.calculate_stage_schedule(
                 distance=dist_val,
                 preset_key=preset_key,
-                target_stages=1,
+                target_stages=target_st,
                 stage_duration_sec=60.0
             )
             if schedule and hasattr(self, 'lbl_interval_preview'):
@@ -1232,9 +1406,10 @@ class ShuttleRunDialog(QDialog):
                 iv = s1["interval_sec"]
                 cnt = s1["shuttles"]
                 tot_m = int(cnt * dist_val)
+                tot_laps = ShuttleRunEngine.count_total_shuttles(schedule)
                 self.lbl_interval_preview.setText(
                     f"⚡ [물리학적 계산 결과] 선택한 {int(dist_val)}m 거리 1단계 ({spd} km/h):\n"
-                    f"   ➔ {iv:.2f}초 간격 비프음 | 1분간 총 {cnt}회 왕복 (총 주행 거리 {tot_m}m)"
+                    f"   ➔ {iv:.2f}초 간격 비프음 | 1분간 총 {cnt}회 왕복 (총 주행 거리 {tot_m}m) | {target_st}단계 누적 총 {tot_laps}회"
                 )
             # 5m 초단거리 선택 시 구령 스타일을 '1단!', '2단!'으로 자동 추천 세팅
             if dist_val <= 5.0 and hasattr(self, 'combo_cue_style'):
@@ -1390,17 +1565,17 @@ class ShuttleRunDialog(QDialog):
             if not os.path.exists(file_path):
                 self._quick_tts_export("One!", en_voice, file_path, rate="+25%")
         elif style == "dan":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_dan_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_dan_v2_{ko_voice}.wav")
             if not os.path.exists(file_path):
-                self._quick_tts_export("1단!", ko_voice, file_path, rate="+35%")
+                self._quick_tts_export("일단!", ko_voice, file_path, rate="+35%")
         elif style == "num":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_num_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_num_v2_{ko_voice}.wav")
             if not os.path.exists(file_path):
-                self._quick_tts_export("1!", ko_voice, file_path, rate="+35%")
+                self._quick_tts_export("일!", ko_voice, file_path, rate="+35%")
         else:  # stage
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_stage_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_stage_v2_{ko_voice}.wav")
             if not os.path.exists(file_path):
-                self._quick_tts_export("1단계!", ko_voice, file_path, rate="+20%")
+                self._quick_tts_export("일단계!", ko_voice, file_path, rate="+20%")
 
         if os.path.exists(file_path):
             try:
@@ -1410,6 +1585,46 @@ class ShuttleRunDialog(QDialog):
                 sound.play()
             except Exception as e:
                 QMessageBox.warning(self, "미리듣기 실패", f"구령 재생 실패: {e}")
+
+    def preview_lap_count_sound(self):
+        style = self.combo_lap_count_style.currentData() if hasattr(self, "combo_lap_count_style") else "ko_native"
+        speaker = self.voice_combo.currentText()
+        is_female = "여성" in speaker or "선히" in speaker
+        if "인준" in speaker:
+            ko_voice = "ko-KR-InJoonNeural"
+        elif "현수" in speaker:
+            ko_voice = "ko-KR-HyunsuMultilingualNeural"
+        else:
+            ko_voice = "ko-KR-SunHiNeural"
+        en_voice = "en-US-JennyNeural" if is_female else "en-US-GuyNeural"
+
+        if style == "en":
+            sample_txt = "One! ... Two! ... Three!"
+            v_id = en_voice
+        elif style == "ko_sino":
+            sample_txt = "일! ... 이! ... 삼!"
+            v_id = ko_voice
+        else:
+            sample_txt = "하나! ... 둘! ... 셋!"
+            v_id = ko_voice
+
+        file_path = os.path.join("projects", "temp_tts", f"preview_lap_{style}_{v_id}.wav")
+        if not os.path.exists(file_path):
+            self._quick_tts_export(sample_txt, v_id, file_path, rate="+15%")
+            if os.path.exists(file_path):
+                try:
+                    trim_lap_count_audio(AudioSegment.from_file(file_path)).export(file_path, format="wav")
+                except Exception:
+                    pass
+
+        if os.path.exists(file_path):
+            try:
+                import pygame
+                pygame.mixer.init()
+                sound = pygame.mixer.Sound(file_path)
+                sound.play()
+            except Exception as e:
+                QMessageBox.warning(self, "미리듣기 실패", f"숫자 미리듣기 실패: {e}")
 
     def _on_duck_mode_changed(self):
         if not hasattr(self, 'combo_duck_mode') or not hasattr(self, 'combo_duck_level'):
@@ -1471,7 +1686,10 @@ class ShuttleRunDialog(QDialog):
             "duck_mode": duck_mode_val,
             "intro_enabled": intro_enabled_val,
             "intro_text": intro_text_val,
-            "cue_style": cue_style_val
+            "cue_style": cue_style_val,
+            "lap_count_enabled": self.cb_lap_count.isChecked() if hasattr(self, "cb_lap_count") else True,
+            "lap_count_style": self.combo_lap_count_style.currentData() if hasattr(self, "combo_lap_count_style") else "ko_native",
+            "lap_count_boost_db": float(self.combo_lap_boost.currentData()) if hasattr(self, "combo_lap_boost") else 3.5,
         }
 
         self.btn_generate.setEnabled(False)
@@ -1507,12 +1725,18 @@ class ShuttleRunDialog(QDialog):
             
             # 사용자에게 로드 및 저장 옵션 제공
             layout_desc = "단일 훈련 트랙 (트랙 2에 신호음+구령 순차 정렬)" if self.combo_track_layout.currentData() == "single" else "트랙 분리 (트랙 2: 신호음, 트랙 3: 구령)"
+            lap_txt = (
+                f"- 누적 왕복 횟수: 총 {result_data.get('total_laps', 0)}회 ({'영어 One, Two...' if result_data.get('lap_count_style') == 'en' else '한국어 숫자'})\n"
+                if result_data.get("lap_count_enabled")
+                else "- 누적 왕복 횟수 카운트: 사용 안 함\n"
+            )
             reply = QMessageBox.question(
                 self,
                 "셔틀런 음원 생성 완료",
                 "🎉 실내 셔틀런 음원이 성공적으로 생성되었습니다!\n\n"
                 f"- 총 거리: {result_data['distance']}m\n"
                 f"- 총 단계: {result_data['target_stages']}단계 (소요 시간: 약 {int(result_data['total_duration_sec']//60)}분 {int(result_data['total_duration_sec']%60)}초)\n"
+                f"{lap_txt}"
                 f"- 트랙 배치: {layout_desc}\n\n"
                 "지금 바로 음악 편집기 타임라인에 로드하시겠습니까?\n"
                 "(로드 후 타임라인에서 재생 및 추가 미세 편집이 가능합니다.)",
