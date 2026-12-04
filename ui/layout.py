@@ -58,6 +58,10 @@ class ClickableSlider(QSlider):
         super().__init__(orientation, parent)
         self.setSingleStep(1)
         self.setPageStep(1)  # 10단위 점프 버그 방지 (1단위 정밀 제어)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def wheelEvent(self, event):
+        event.ignore()
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:

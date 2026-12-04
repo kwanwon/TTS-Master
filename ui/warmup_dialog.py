@@ -938,7 +938,8 @@ class WarmupDialog(QDialog):
         self._updating_ui = False
 
         self.setWindowTitle("🧘‍♂️ 준비운동·스트레칭 음원 마법사 (합기도 · 음악줄넘기)")
-        self.resize(940, 740)
+        self.resize(940, 700)
+        self._clamp_height_to_screen(740)
 
         self.pattern_manager = WarmupPatternManager()
         self.bgm_paths: List[str] = []
@@ -1374,7 +1375,9 @@ class WarmupDialog(QDialog):
         self.slider_tempo = QSlider(Qt.Orientation.Horizontal)
         self.slider_tempo.setRange(50, 115)
         self.slider_tempo.setValue(85)
+        self.slider_tempo.setCursor(Qt.CursorShape.PointingHandCursor)
         self.slider_tempo.valueChanged.connect(self.on_tempo_changed)
+        self.slider_tempo.sliderReleased.connect(self._autosave_state)
         self.lbl_tempo = QLabel("85 BPM")
         r_bpm.addWidget(self.slider_tempo, 1)
         r_bpm.addWidget(self.lbl_tempo)
@@ -1396,8 +1399,10 @@ class WarmupDialog(QDialog):
         self.slider_bgm = QSlider(Qt.Orientation.Horizontal)
         self.slider_bgm.setRange(0, 100)
         self.slider_bgm.setValue(60)
+        self.slider_bgm.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_bgm_vol = QLabel("60%")
         self.slider_bgm.valueChanged.connect(self._on_bgm_vol_changed)
+        self.slider_bgm.sliderReleased.connect(self._autosave_state)
         r_vol.addWidget(self.slider_bgm, 1)
         r_vol.addWidget(self.lbl_bgm_vol)
 
@@ -1406,8 +1411,10 @@ class WarmupDialog(QDialog):
         self.slider_voice = QSlider(Qt.Orientation.Horizontal)
         self.slider_voice.setRange(50, 150)
         self.slider_voice.setValue(105)
+        self.slider_voice.setCursor(Qt.CursorShape.PointingHandCursor)
         self.lbl_voice_vol = QLabel("105%")
         self.slider_voice.valueChanged.connect(self._on_voice_vol_changed)
+        self.slider_voice.sliderReleased.connect(self._autosave_state)
         r_vol.addWidget(self.slider_voice, 1)
         r_vol.addWidget(self.lbl_voice_vol)
         l_tune.addLayout(r_vol)
@@ -1451,9 +1458,16 @@ class WarmupDialog(QDialog):
         self.lbl_summary.setStyleSheet("font-weight: bold; color: #0f172a;")
         self.lbl_status = QLabel("원하는 코스와 영어 난이도를 고른 뒤 아래 버튼을 누르세요.")
         self.lbl_status.setStyleSheet("color: #2563eb; font-weight: bold;")
+        self.btn_bottom_stop_preview = QPushButton("⏹ 미리듣기 정지")
+        self.btn_bottom_stop_preview.setStyleSheet(
+            "background-color: #dc2626; color: white; font-weight: bold; padding: 4px 10px; border-radius: 5px;"
+        )
+        self.btn_bottom_stop_preview.setVisible(False)
+        self.btn_bottom_stop_preview.clicked.connect(self.stop_preview)
         info_row.addWidget(self.lbl_summary)
         info_row.addStretch()
         info_row.addWidget(self.lbl_status)
+        info_row.addWidget(self.btn_bottom_stop_preview)
         main_layout.addLayout(info_row)
 
         h_bottom = QHBoxLayout()
@@ -1675,12 +1689,12 @@ class WarmupDialog(QDialog):
 
     def _on_bgm_vol_changed(self, v: int):
         self.lbl_bgm_vol.setText(f"{v}%")
-        if not self._updating_ui:
+        if not self._updating_ui and not self.slider_bgm.isSliderDown():
             self._autosave_state()
 
     def _on_voice_vol_changed(self, v: int):
         self.lbl_voice_vol.setText(f"{v}%")
-        if not self._updating_ui:
+        if not self._updating_ui and not self.slider_voice.isSliderDown():
             self._autosave_state()
 
     def update_cue_defaults(self):
@@ -1705,16 +1719,31 @@ class WarmupDialog(QDialog):
         self.lbl_tempo.setText(f"{val} BPM ({desc})")
         self._sync_quick_tempo_buttons(val)
         self._update_summary_label()
-        if not self._updating_ui:
+        if not self._updating_ui and not self.slider_tempo.isSliderDown():
             self._autosave_state()
+
+    def _clamp_height_to_screen(self, desired_h: int):
+        try:
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen is not None:
+                avail = screen.availableGeometry()
+                max_h = max(560, avail.height() - 50)
+                target_h = min(desired_h, max_h)
+                self.resize(self.width(), target_h)
+                if self.y() + target_h > avail.bottom() - 10:
+                    self.move(self.x(), max(avail.top() + 10, avail.bottom() - target_h - 10))
+                return
+        except Exception:
+            pass
+        self.resize(self.width(), desired_h)
 
     def _on_toggle_detail(self, checked: bool):
         self.detail_panel.setVisible(checked)
         self.btn_toggle_detail.setText(
             "🔧 상세 수정 / AI 맞춤 편집 접기 ▲" if checked else "🔧 상세 수정 / AI 맞춤 편집 열기 ▼"
         )
-        if checked and self.height() < 860:
-            self.resize(self.width(), 880)
+        if checked and self.height() < 840:
+            self._clamp_height_to_screen(840)
 
     # ------------------------------------------------------------------
     # 자동 저장 · 다중 패턴 저장 / 불러오기 / 삭제 / 초기화
@@ -2550,7 +2579,9 @@ class WarmupDialog(QDialog):
                     pass
             pygame.mixer.music.load(wav_path)
             pygame.mixer.music.play()
-            self.lbl_status.setText(f"🔊 미리듣기 재생 중: {label} ([⏹ 정지]로 멈출 수 있습니다)")
+            self.lbl_status.setText(f"🔊 미리듣기 재생 중: {label}")
+            if getattr(self, "btn_bottom_stop_preview", None) is not None:
+                self.btn_bottom_stop_preview.setVisible(True)
         except Exception as e:
             self.lbl_status.setText(f"⚠️ 재생 오류: {e}")
             QMessageBox.warning(self, "재생 오류", f"오디오 재생 중 오류가 발생했습니다:\n{e}")
@@ -2565,6 +2596,8 @@ class WarmupDialog(QDialog):
                         pygame.mixer.music.unload()
                     except Exception:
                         pass
+            if getattr(self, "btn_bottom_stop_preview", None) is not None:
+                self.btn_bottom_stop_preview.setVisible(False)
             if getattr(self, "lbl_status", None) and "미리듣기 재생 중" in self.lbl_status.text():
                 self.lbl_status.setText("⏹ 미리듣기를 정지했습니다.")
         except Exception:

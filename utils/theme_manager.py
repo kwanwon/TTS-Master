@@ -5,8 +5,92 @@ Provides high-contrast, professional styling for both macOS Dark Mode and Light 
 Guarantees consistent text and background visibility across QComboBox, QLineEdit, QListWidget, and buttons.
 """
 
-from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import Qt
+from PyQt6.QtWidgets import (
+    QApplication, QProxyStyle, QStyle, QSlider, QComboBox,
+    QAbstractScrollArea, QWidget,
+)
+from PyQt6.QtCore import Qt, QObject, QEvent, QPointF
+from PyQt6.QtGui import QWheelEvent
+
+
+class SliderDirectClickProxyStyle(QProxyStyle):
+    """Left-clicking anywhere on any QSlider jumps to and grabs the handle directly."""
+
+    def styleHint(self, hint, option=None, widget=None, returnData=None):
+        if hint == QStyle.StyleHint.SH_Slider_AbsoluteSetButtons:
+            return int(Qt.MouseButton.LeftButton.value)
+        return super().styleHint(hint, option, widget, returnData)
+
+
+class GlobalNoWheelSliderFilter(QObject):
+    """Blocks mouse-wheel/trackpad accidental changes on sliders & closed comboboxes and forwards scroll to parent scroll area."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._forwarding = False
+
+    def eventFilter(self, obj, event):
+        if self._forwarding or event.type() != QEvent.Type.Wheel:
+            return False
+
+        block_wheel = False
+        if isinstance(obj, QSlider):
+            block_wheel = True
+        elif isinstance(obj, QComboBox):
+            try:
+                view = obj.view()
+                if not (view and view.isVisible()):
+                    block_wheel = True
+            except Exception:
+                block_wheel = True
+
+        if not block_wheel:
+            return False
+
+        # Find nearest ancestor QAbstractScrollArea to forward smooth page scrolling
+        parent = obj.parentWidget() if isinstance(obj, QWidget) else None
+        scroll_area = None
+        while parent is not None:
+            if isinstance(parent, QAbstractScrollArea):
+                scroll_area = parent
+                break
+            parent = parent.parentWidget()
+
+        if scroll_area is not None and scroll_area.viewport() is not None:
+            vp = scroll_area.viewport()
+            try:
+                gpos_f = event.globalPosition()
+                local_f = QPointF(vp.mapFromGlobal(gpos_f.toPoint()))
+                cloned = QWheelEvent(
+                    local_f,
+                    gpos_f,
+                    event.pixelDelta(),
+                    event.angleDelta(),
+                    event.buttons(),
+                    event.modifiers(),
+                    event.phase(),
+                    event.inverted(),
+                )
+                self._forwarding = True
+                try:
+                    QApplication.sendEvent(vp, cloned)
+                finally:
+                    self._forwarding = False
+            except Exception:
+                pass
+
+        event.ignore()
+        return True
+
+
+def install_global_slider_guard(app: QApplication) -> None:
+    """Installs GlobalNoWheelSliderFilter once on the QApplication."""
+    if app is None:
+        return
+    if getattr(app, "_global_slider_guard", None) is None:
+        guard = GlobalNoWheelSliderFilter(app)
+        app.installEventFilter(guard)
+        app._global_slider_guard = guard
 
 
 def get_dark_stylesheet() -> str:
@@ -45,6 +129,13 @@ def get_dark_stylesheet() -> str:
             subcontrol-position: top right;
             width: 25px;
             border-left: 1px solid #495057;
+        }
+        QComboBox::down-arrow {
+            width: 0px;
+            height: 0px;
+            border-left: 5px solid transparent;
+            border-right: 5px solid transparent;
+            border-top: 6px solid #cbd5e1;
         }
         QComboBox QAbstractItemView {
             background-color: #2c3238;
@@ -143,6 +234,9 @@ def get_dark_stylesheet() -> str:
         }
 
         /* ── QSlider ── */
+        QSlider:horizontal {
+            min-height: 24px;
+        }
         QSlider::groove:horizontal {
             height: 6px;
             background: #495057;
@@ -155,10 +249,14 @@ def get_dark_stylesheet() -> str:
         QSlider::handle:horizontal {
             background: #ffffff;
             border: 1px solid #2563eb;
-            width: 16px;
-            margin-top: -5px;
-            margin-bottom: -5px;
-            border-radius: 8px;
+            width: 18px;
+            height: 18px;
+            margin: -6px 0;
+            border-radius: 9px;
+        }
+        QSlider::handle:horizontal:hover {
+            background: #dbeafe;
+            border: 2px solid #1d4ed8;
         }
 
         /* ── QToolTip (선명하고 큰 고대비 말풍선 도움말) ── */
@@ -210,6 +308,13 @@ def get_light_stylesheet() -> str:
             subcontrol-position: top right;
             width: 25px;
             border-left: 1px solid #cbd5e1;
+        }
+        QComboBox::down-arrow {
+            width: 0px;
+            height: 0px;
+            border-left: 5px solid transparent;
+            border-right: 5px solid transparent;
+            border-top: 6px solid #475569;
         }
         QComboBox QAbstractItemView {
             background-color: #ffffff;
@@ -308,6 +413,9 @@ def get_light_stylesheet() -> str:
         }
 
         /* ── QSlider ── */
+        QSlider:horizontal {
+            min-height: 24px;
+        }
         QSlider::groove:horizontal {
             height: 6px;
             background: #cbd5e1;
@@ -320,10 +428,14 @@ def get_light_stylesheet() -> str:
         QSlider::handle:horizontal {
             background: #ffffff;
             border: 1px solid #2563eb;
-            width: 16px;
-            margin-top: -5px;
-            margin-bottom: -5px;
-            border-radius: 8px;
+            width: 18px;
+            height: 18px;
+            margin: -6px 0;
+            border-radius: 9px;
+        }
+        QSlider::handle:horizontal:hover {
+            background: #dbeafe;
+            border: 2px solid #1d4ed8;
         }
 
         /* ── QToolTip (선명하고 큰 고대비 말풍선 도움말) ── */
@@ -340,11 +452,13 @@ def get_light_stylesheet() -> str:
 
 
 def apply_app_theme(app: QApplication) -> None:
-    """Applies Fusion style and responsive high-contrast theme depending on OS dark/light mode."""
+    """Applies Fusion proxy style (direct-click sliders + no-wheel guard) and responsive high-contrast theme."""
     try:
-        app.setStyle("Fusion")
+        app.setStyle(SliderDirectClickProxyStyle("Fusion"))
     except Exception as e:
         print(f"[ThemeManager] setStyle error: {e}")
+
+    install_global_slider_guard(app)
 
     try:
         hints = app.styleHints()
