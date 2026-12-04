@@ -71,7 +71,7 @@ class AudioClipItem(QGraphicsRectItem):
             elif (self.text.startswith("#") or "누적" in self.text or "회]" in self.text) and "신호음" not in self.text:
                 clip_color = "#8b5cf6"  # Vivid Purple (Lap Counter)
             elif (
-                any(k in self.text for k in ("[출발 준비]", "[훈련 종료]", "멘트", "구령"))
+                any(k in self.text for k in ("[출발 준비]", "[훈련 종료]", "[호흡·풀기]", "멘트", "구령"))
                 or ("[카운트다운]" in self.text and "비프" not in self.text)
             ):
                 clip_color = "#0ea5e9"  # Cyan/Teal (Voice Guide)

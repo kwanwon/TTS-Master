@@ -41,6 +41,7 @@ from core.warmup_engine import (
     COUNT_TYPE_LABELS,
     LEGACY_COUNT_TYPE_MAP,
     BODY_GROUP_LABELS,
+    CONDITIONING_RECOVERY_MODES,
     MASTER_MOVEMENTS,
     ROUTINE_PRESETS,
     START_CUES,
@@ -463,10 +464,13 @@ class WarmupSynthThread(QThread):
                 f_path = ev.get("sound_file", "")
                 if f_path and os.path.exists(f_path):
                     timeline_clips.append({
-                        "text": ev["text"],
+                        "text": ev.get("timeline_label") or ev["text"],
                         "file": f_path,
                         "time": ev["time"],
-                        "track": 1 if ev["type"] in ("bell", "beep", "whistle", "next_voice") else 2,
+                        "track": (
+                            1 if ev["type"] in ("bell", "beep", "whistle", "next_voice")
+                            else (4 if ev.get("is_recovery") else 2)
+                        ),
                         "duration": ev.get("duration", 1.0),
                     })
 
@@ -1126,9 +1130,10 @@ class WarmupDialog(QDialog):
         row_preview.addWidget(QLabel("<b>🔊 미리듣기:</b>"))
         self.btn_preview_warmup = QPushButton("▶ 준비운동 8박자")
         self.btn_preview_3x1 = QPushButton("▶ 3회 반복 1회 구령")
+        self.btn_preview_cond = QPushButton("▶ 기초체력+호흡")
         self.btn_preview_template = QPushButton("▶ 기본 템플릿 예시")
         self.btn_preview_stop = QPushButton("⏹ 정지")
-        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_template):
+        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_cond, self.btn_preview_template):
             pb.setStyleSheet(
                 "QPushButton { background-color: #eff6ff; color: #1d4ed8; font-weight: bold; "
                 "padding: 4px 10px; border: 1px solid #93c5fd; border-radius: 5px; }"
@@ -1141,11 +1146,13 @@ class WarmupDialog(QDialog):
         )
         self.btn_preview_warmup.clicked.connect(lambda: self.preview_sample("warmup"))
         self.btn_preview_3x1.clicked.connect(lambda: self.preview_sample("reps_3x1"))
+        self.btn_preview_cond.clicked.connect(lambda: self.preview_sample("conditioning"))
         self.btn_preview_template.clicked.connect(lambda: self.preview_sample("template"))
         self.btn_preview_stop.clicked.connect(self.stop_preview)
 
         row_preview.addWidget(self.btn_preview_warmup)
         row_preview.addWidget(self.btn_preview_3x1)
+        row_preview.addWidget(self.btn_preview_cond)
         row_preview.addWidget(self.btn_preview_template)
         row_preview.addWidget(self.btn_preview_stop)
         row_preview.addStretch()
@@ -1233,6 +1240,19 @@ class WarmupDialog(QDialog):
         row_beat_sec.addWidget(self.combo_3x1_sec)
         row_beat_sec.addStretch()
         l_opt.addLayout(row_beat_sec)
+
+        row_cond_rec = QHBoxLayout()
+        row_cond_rec.addWidget(QLabel("<b>😮‍💨 기초체력 숨돌리기:</b>"))
+        self.combo_cond_recovery = QComboBox()
+        for rkey, rlabel in CONDITIONING_RECOVERY_MODES.items():
+            self.combo_cond_recovery.addItem(rlabel, rkey)
+        self.combo_cond_recovery.setCurrentIndex(0)
+        self.combo_cond_recovery.currentIndexChanged.connect(self._on_cond_recovery_changed)
+        row_cond_rec.addWidget(self.combo_cond_recovery)
+        lbl_cond_hint = QLabel("(몸풀기·스트레칭 제외, 2.기초체력 동작 뒤에만 자연스럽게 숨돌릴 시간 확보)")
+        lbl_cond_hint.setStyleSheet("color: #475569; font-size: 12px;")
+        row_cond_rec.addWidget(lbl_cond_hint, 1)
+        l_opt.addLayout(row_cond_rec)
 
         row_bgm = QHBoxLayout()
         btn_add_bgm = QPushButton("📂 배경음악(BGM) 추가")
@@ -1687,6 +1707,19 @@ class WarmupDialog(QDialog):
         self._update_summary_label()
         self._autosave_state()
 
+    def get_conditioning_recovery_mode(self) -> str:
+        if hasattr(self, "combo_cond_recovery") and self.combo_cond_recovery is not None:
+            val = self.combo_cond_recovery.currentData()
+            if val in CONDITIONING_RECOVERY_MODES:
+                return val
+        return "guide"
+
+    def _on_cond_recovery_changed(self):
+        if self._updating_ui:
+            return
+        self._update_summary_label()
+        self._autosave_state()
+
     def _on_bgm_vol_changed(self, v: int):
         self.lbl_bgm_vol.setText(f"{v}%")
         if not self._updating_ui and not self.slider_bgm.isSliderDown():
@@ -1758,6 +1791,7 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
             "sections": self.get_checked_sections(),
@@ -1919,6 +1953,11 @@ class WarmupDialog(QDialog):
                 if abs(float(self.combo_3x1_sec.itemData(i)) - b3_target) < 0.02:
                     self.combo_3x1_sec.setCurrentIndex(i)
                     break
+
+            if hasattr(self, "combo_cond_recovery"):
+                rec_mode = data.get("conditioning_recovery_mode", "guide")
+                r_idx = self.combo_cond_recovery.findData(rec_mode)
+                self.combo_cond_recovery.setCurrentIndex(r_idx if r_idx >= 0 else 0)
 
             sig_idx = self.combo_signal.findData(data.get("signal_type", "next_voice"))
             if sig_idx >= 0:
@@ -2115,6 +2154,8 @@ class WarmupDialog(QDialog):
             "reps_3x1_05": 0.50, "reps_3x1_06": 0.60,
             "reps_3x1_07": 0.70, "reps_3x1_08": 0.80, "reps_3x1_10": 1.00,
         }
+        rec_mode = self.get_conditioning_recovery_mode()
+        rec_extra = {"guide": 4.2, "delay_short": 2.5, "delay_mid": 4.0}.get(rec_mode, 0.0)
         for m in enabled:
             raw_ct = m.get("count_type", "8count_x2")
             ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
@@ -2143,6 +2184,8 @@ class WarmupDialog(QDialog):
                 est_sec += 24.0
             else:
                 est_sec += float(m.get("default_duration_sec", 16.0) or 16.0)
+            if m.get("section") == "sec2_conditioning" and ct != "cue_only":
+                est_sec += rec_extra
         mm, ss = divmod(int(est_sec), 60)
         bgm_txt = f"BGM {len(self.bgm_paths)}곡" if self.bgm_paths else "BGM 없음"
         self.lbl_summary.setText(f"선택 동작 {len(enabled)}개 | 예상 약 {mm}분 {ss}초 | {bgm_txt}")
@@ -2455,7 +2498,7 @@ class WarmupDialog(QDialog):
         self.btn_generate_timeline.setEnabled(enabled)
         self.btn_generate_file.setEnabled(enabled)
         self.btn_generate_folder_mp3.setEnabled(enabled)
-        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_template):
+        for pb in (self.btn_preview_warmup, self.btn_preview_3x1, self.btn_preview_cond, self.btn_preview_template):
             pb.setEnabled(enabled)
 
     def preview_sample(self, kind: str):
@@ -2480,6 +2523,9 @@ class WarmupDialog(QDialog):
         elif kind == "reps_3x1":
             mids = ["hk_jumping_jack_3x1", "hk_burpee_3x1", "hk_lie_front_kick", "hk_lie_outer_kick"]
             self._start_preview(_pick(mids), "3회 반복 1회 구령 예시", include_start_end=False, use_bgm=False)
+        elif kind == "conditioning":
+            mids = ["hk_jumping_jack_3x1", "hk_squat_jump_3x1"]
+            self._start_preview(_pick(mids), "기초체력+호흡·다리털기 예시", include_start_end=False, use_bgm=False)
         else:
             if sport == "jump_rope":
                 mids = ["jr_wrist_ankle", "jr_knee_bounce", "jr_calf_achilles_l", "jr_calf_achilles_r", "jr_breathing_cool"]
@@ -2523,6 +2569,7 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
             "start_cue": self.txt_start_cue.text().strip(),
@@ -2642,6 +2689,7 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
             "start_cue": self.txt_start_cue.text().strip(),

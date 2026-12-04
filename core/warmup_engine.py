@@ -195,6 +195,218 @@ BODY_GROUP_LABELS: Dict[str, str] = {
     "general": "기타/일반 동작",
 }
 
+CONDITIONING_RECOVERY_MODES: Dict[str, str] = {
+    "guide": "🗣️ 호흡·다리털기 유도 (약 4초 · 추천)",
+    "delay_short": "⏱ 짧은 숨고르기 딜레이 (2.5초)",
+    "delay_mid": "⏱ 여유 숨고르기 딜레이 (4.0초)",
+    "none": "⚡ 휴식 없이 바로 이어서",
+}
+
+CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
+    "detailed": {
+        "cond_jumping_jack": {
+            "kr": "좋아요! 숨 크게 들이마시고, 내쉽니다!",
+            "en_1": "숨 크게 들이마시고 내쉬어요! Breathe in, out!",
+            "en_2": "숨 크게 쉬고 내쉬어요! Deep breath, breathe out!",
+            "en_3": "좋아요, 호흡! Breathe in, breathe out!",
+            "en_4": "Good job! Deep breath in, breathe out!",
+            "en_5": "Nice work! Deep breath in, and out!",
+            "en_6": "Strong effort! Deep inhale, slow exhale!",
+        },
+        "cond_squat_jump": {
+            "kr": "좋아요! 숨 쉬며 다리 툭툭 털어줍니다!",
+            "en_1": "숨 쉬며 다리 털어요! Shake your legs!",
+            "en_2": "숨 쉬며 다리 털어줘요! Breathe, shake legs!",
+            "en_3": "호흡하며 다리 풀기! Breathe and shake legs!",
+            "en_4": "Great work! Breathe and shake your legs!",
+            "en_5": "Nice jumps! Breathe and shake legs loose!",
+            "en_6": "Way to work! Breathe, shake those legs out!",
+        },
+        "cond_burpee": {
+            "kr": "수고했어요! 숨 쉬며 팔다리 털어줍니다!",
+            "en_1": "수고했어요! 팔다리 털어요! Shake out!",
+            "en_2": "숨 쉬며 팔다리 털어요! Deep breath, shake out!",
+            "en_3": "잘했어요! Take a breath and shake out!",
+            "en_4": "Awesome! Take a deep breath and shake out!",
+            "en_5": "Great burpees! Catch your breath, shake loose!",
+            "en_6": "Strong finish! Deep breath, shake everything loose!",
+        },
+        "cond_tuck_jump": {
+            "kr": "잘했어요! 숨 고르며 다리 털어줍니다!",
+            "en_1": "잘했어요! 다리 털기! Shake your legs!",
+            "en_2": "숨 고르며 다리 털어요! Catch breath, shake legs!",
+            "en_3": "숨 쉬며 다리 풀기! Breathe, shake your legs!",
+            "en_4": "Nice jumping! Catch breath, shake legs!",
+            "en_5": "Good effort! Breathe and shake your legs!",
+            "en_6": "High effort! Steady breath, shake legs out!",
+        },
+        "cond_sargent": {
+            "kr": "좋아요! 숨 쉬며 발목과 다리 털어줍니다!",
+            "en_1": "숨 쉬며 발목 털기! Shake your ankles!",
+            "en_2": "발목과 다리 털어줘요! Breathe, shake legs!",
+            "en_3": "좋아요! Breathe and shake ankles and legs!",
+            "en_4": "Great height! Breathe, shake ankles and legs!",
+            "en_5": "Awesome jumps! Catch breath, shake calves out!",
+            "en_6": "Explosive! Steady breath, shake legs out!",
+        },
+        "cond_run": {
+            "kr": "잘했어요! 코로 들이마시고 길게 내쉽니다!",
+            "en_1": "잘했어요! 코로 숨 쉬기! Inhale, exhale!",
+            "en_2": "숨 크게 들이마시고 내쉬어요! Inhale, exhale!",
+            "en_3": "호흡 가다듬기! In through nose, blow out!",
+            "en_4": "Good speed! Breathe in, blow out slowly!",
+            "en_5": "Fast feet! Deep breath in, steady out!",
+            "en_6": "Great pace! Slow breath in, smooth exhale!",
+        },
+        "hk_front_lunge": {
+            "kr": "좋아요! 숨 쉬며 허벅지 털어줍니다!",
+            "en_1": "숨 쉬며 다리 털기! Shake your legs!",
+            "en_2": "숨 고르며 다리 털어요! Breathe, shake legs!",
+            "en_3": "호흡하며 다리 풀기! Breathe and shake legs!",
+            "en_4": "Nice lunges! Breathe and shake your legs!",
+            "en_5": "Strong steps! Catch breath, shake thighs loose!",
+            "en_6": "Clean lunges! Steady breath, shake legs out!",
+        },
+        "hk_back_lunge": {
+            "kr": "잘했어요! 숨 내쉬며 다리 풀어줍니다!",
+            "en_1": "숨 쉬고 다리 풀기! Relax your legs!",
+            "en_2": "숨 쉬며 다리 풀어요! Breathe, relax legs!",
+            "en_3": "잘했어요! Deep breath, loosen your legs!",
+            "en_4": "Good control! Deep breath, loosen your legs!",
+            "en_5": "Steady balance! Breathe deep, shake legs!",
+            "en_6": "Solid! Inhale deep, shake the legs loose!",
+        },
+        "hk_jump_lunge": {
+            "kr": "수고했어요! 숨 쉬며 두 다리 털어줍니다!",
+            "en_1": "수고했어요! 다리 털기! Shake your legs!",
+            "en_2": "숨 쉬며 다리 털어요! Deep breath, shake legs!",
+            "en_3": "대단해요! Catch breath and shake your legs!",
+            "en_4": "Awesome finish! Catch breath, shake legs!",
+            "en_5": "Power lunges! Deep breath, shake legs out!",
+            "en_6": "Explosive finish! Breathe deep, shake legs loose!",
+        },
+        "cond_lunge": {
+            "kr": "좋아요! 숨 쉬며 두 다리 털어줍니다!",
+            "en_1": "숨 쉬며 다리 털기! Shake your legs!",
+            "en_2": "숨 고르며 다리 털어요! Breathe, shake legs!",
+            "en_3": "호흡하며 다리 풀기! Catch breath, shake legs!",
+            "en_4": "Good job! Breathe and shake your legs!",
+            "en_5": "Nice work! Steady breath, shake legs!",
+            "en_6": "Great effort! Catch breath, shake legs loose!",
+        },
+        "default": {
+            "kr": "좋아요! 숨 크게 들이마시고 내쉽니다!",
+            "en_1": "숨 크게 쉬어요! Breathe in, breathe out!",
+            "en_2": "숨 쉬며 호흡 가다듬어요! Breathe in, out!",
+            "en_3": "잠깐 숨 고르기! Catch breath, inhale, exhale!",
+            "en_4": "Good work! Deep breath in, let it out!",
+            "en_5": "Nice effort! Deep inhale, slow exhale!",
+            "en_6": "Strong effort! Steady breath in and out!",
+        },
+    },
+    "quick": {
+        "cond_jumping_jack": {
+            "kr": "숨 크게 쉬고 내쉽니다!",
+            "en_1": "숨 쉬고 내쉬기! Breathe out!",
+            "en_2": "호흡 가다듬어요! Deep breath!",
+            "en_3": "숨 고르기! Breathe in, out!",
+            "en_4": "Take a deep breath!",
+            "en_5": "Deep breath in and out!",
+            "en_6": "Catch your breath!",
+        },
+        "cond_squat_jump": {
+            "kr": "숨 쉬며 다리 털어줍니다!",
+            "en_1": "다리 털기! Shake legs!",
+            "en_2": "다리 가볍게 털어요! Shake legs!",
+            "en_3": "다리 풀기! Breathe, shake legs!",
+            "en_4": "Breathe and shake legs!",
+            "en_5": "Shake out your legs!",
+            "en_6": "Breathe, shake legs loose!",
+        },
+        "cond_burpee": {
+            "kr": "숨 고르고 팔다리 털기!",
+            "en_1": "팔다리 털기! Shake out!",
+            "en_2": "팔다리 가볍게 털어요! Shake out!",
+            "en_3": "숨 쉬며 풀기! Breathe, shake!",
+            "en_4": "Deep breath, shake out!",
+            "en_5": "Breathe, shake it out!",
+            "en_6": "Quick breath, shake loose!",
+        },
+        "cond_tuck_jump": {
+            "kr": "숨 쉬며 다리 털어줍니다!",
+            "en_1": "다리 털기! Shake legs!",
+            "en_2": "숨 고르며 다리 털기! Shake legs!",
+            "en_3": "다리 풀기! Breathe, shake!",
+            "en_4": "Catch breath, shake legs!",
+            "en_5": "Breathe and shake legs!",
+            "en_6": "Quick breath, shake legs!",
+        },
+        "cond_sargent": {
+            "kr": "발목과 다리 털어줍니다!",
+            "en_1": "발목 털기! Shake legs!",
+            "en_2": "다리 털어요! Shake legs!",
+            "en_3": "발목 풀기! Shake ankles!",
+            "en_4": "Breathe, shake legs!",
+            "en_5": "Shake ankles and legs!",
+            "en_6": "Quick breath, shake legs!",
+        },
+        "cond_run": {
+            "kr": "코로 숨 쉬고 내쉽니다!",
+            "en_1": "코로 숨 쉬기! Breathe slow!",
+            "en_2": "숨 길게 내쉬어요! Breathe out!",
+            "en_3": "호흡 정돈! Inhale, exhale!",
+            "en_4": "Deep breath in and out!",
+            "en_5": "Inhale deep, exhale slow!",
+            "en_6": "Steady breath, relax!",
+        },
+        "hk_front_lunge": {
+            "kr": "숨 쉬며 다리 털어줍니다!",
+            "en_1": "다리 털기! Shake legs!",
+            "en_2": "다리 털어요! Shake legs!",
+            "en_3": "다리 풀기! Breathe, shake!",
+            "en_4": "Breathe and shake legs!",
+            "en_5": "Shake out your legs!",
+            "en_6": "Quick breath, shake legs!",
+        },
+        "hk_back_lunge": {
+            "kr": "숨 쉬고 다리 풀어줍니다!",
+            "en_1": "다리 풀기! Relax legs!",
+            "en_2": "다리 풀어요! Relax legs!",
+            "en_3": "다리 풀기! Shake legs!",
+            "en_4": "Take a breath, relax!",
+            "en_5": "Breathe, loosen legs!",
+            "en_6": "Deep breath, shake legs!",
+        },
+        "hk_jump_lunge": {
+            "kr": "숨 쉬며 허벅지 털어줍니다!",
+            "en_1": "허벅지 털기! Shake legs!",
+            "en_2": "다리 털어요! Shake legs!",
+            "en_3": "다리 풀기! Catch breath!",
+            "en_4": "Deep breath, shake legs!",
+            "en_5": "Breathe, shake thighs!",
+            "en_6": "Catch breath, shake loose!",
+        },
+        "cond_lunge": {
+            "kr": "숨 쉬며 다리 털어줍니다!",
+            "en_1": "다리 털기! Shake legs!",
+            "en_2": "다리 털어요! Shake legs!",
+            "en_3": "호흡하며 풀기! Shake legs!",
+            "en_4": "Breathe and shake legs!",
+            "en_5": "Shake out your legs!",
+            "en_6": "Breathe, shake legs loose!",
+        },
+        "default": {
+            "kr": "숨 크게 쉬고 내쉽니다!",
+            "en_1": "숨 쉬고 내쉬기! Breathe out!",
+            "en_2": "호흡 가다듬어요! Deep breath!",
+            "en_3": "잠깐 호흡! Catch breath!",
+            "en_4": "Take a deep breath!",
+            "en_5": "Catch your breath!",
+            "en_6": "Deep breath, reset!",
+        },
+    },
+}
+
 
 def _mv(
     mov_id: str,
@@ -1865,6 +2077,30 @@ class WarmupEngine:
         return str(name).strip(), cue_str
 
     @classmethod
+    def get_conditioning_recovery_cue(
+        cls,
+        mov: Dict[str, Any],
+        lang: str,
+        mode: str = "detailed",
+        lang_order: str = "en_first",
+    ) -> str:
+        """기초체력 동작 완료 후 호흡·다리털기 유도 멘트를 난이도 및 지시어 순서에 맞게 반환."""
+        lg = normalize_lang_code(lang)
+        override = (mov.get(f"recovery_cue_{lg}") or mov.get("recovery_cue") or "").strip()
+        if override:
+            cue_str = override
+        else:
+            tier_table = CONDITIONING_RECOVERY_CUES["quick" if mode == "quick" else "detailed"]
+            mov_id = mov.get("id", "")
+            body_group = mov.get("body_group", "")
+            cue_map = tier_table.get(mov_id) or tier_table.get(body_group) or tier_table["default"]
+            cue_str = (cue_map.get(lg) or cue_map.get("en_3") or cue_map.get("kr") or "").strip()
+
+        if lg in ("en_1", "en_2", "en_3") and lang_order == "en_first" and cue_str:
+            cue_str = cls.reorder_bilingual_text(cue_str, "en_first")
+        return cue_str
+
+    @classmethod
     def set_movement_text(
         cls,
         mov: Dict[str, Any],
@@ -1910,6 +2146,9 @@ class WarmupEngine:
         trans_gap = float(params.get("transition_gap_sec", 0.8))
         sport_type = params.get("sport_type", "hapkido")
         include_start_end = bool(params.get("include_start_end", True))
+        cond_recovery_mode = params.get("conditioning_recovery_mode", "guide")
+        if cond_recovery_mode not in CONDITIONING_RECOVERY_MODES:
+            cond_recovery_mode = "guide"
 
         beat_interval = 60.0 / max(45, min(140, bpm))
         events: List[Dict[str, Any]] = []
@@ -2087,7 +2326,47 @@ class WarmupEngine:
                 events.extend(count_events)
                 curr_time += count_dur
 
-            if not (events and events[-1].get("wait_after_sec", 0.0) > 0 and count_type == "cue_only"):
+                # (4) 기초체력(sec2_conditioning) 종료 직후 짧은 호흡·다리털기 또는 숨고르기 딜레이
+                if mov_sec == "sec2_conditioning" and cond_recovery_mode != "none":
+                    if cond_recovery_mode == "guide":
+                        if events:
+                            events[-1]["wait_after_sec"] = max(
+                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), 0.60
+                            )
+                        curr_time += 0.45
+                        rec_text = cls.get_conditioning_recovery_cue(
+                            mov, lg, mode, lang_order=lang_order
+                        )
+                        if rec_text:
+                            post_pause = (
+                                0.65 if mode == "quick"
+                                else (0.75 if lg in ("en_1", "en_2", "en_3") else 0.85)
+                            )
+                            rec_dur = max(1.4, len(rec_text) * (0.09 if lg == "kr" else 0.065))
+                            events.append({
+                                "time": round(curr_time, 2),
+                                "type": "voice",
+                                "is_recovery": True,
+                                "text": rec_text,
+                                "timeline_label": f"[호흡·풀기] {rec_text}",
+                                "sound_file": "",
+                                "track": 4,
+                                "duration": round(rec_dur, 2),
+                                "section": mov_sec,
+                                "movement_id": mov_id,
+                                "movement_name": mov_name,
+                                "wait_after_sec": post_pause,
+                            })
+                            curr_time += rec_dur + post_pause
+                    elif cond_recovery_mode in ("delay_short", "delay_mid"):
+                        delay_sec = 2.5 if cond_recovery_mode == "delay_short" else 4.0
+                        if events:
+                            events[-1]["wait_after_sec"] = max(
+                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), delay_sec
+                            )
+                        curr_time += delay_sec
+
+            if not (events and events[-1].get("wait_after_sec", 0.0) > 0 and (count_type == "cue_only" or mov_sec == "sec2_conditioning")):
                 curr_time += trans_gap
 
         # 3. 종료 멘트
@@ -2119,6 +2398,7 @@ class WarmupEngine:
             "language": lg,
             "coaching_mode": mode,
             "lang_order": lang_order,
+            "conditioning_recovery_mode": cond_recovery_mode,
         }
 
     @classmethod
