@@ -31,6 +31,9 @@ SPORT_TYPES: Dict[str, str] = {
     "jump_rope": "🪢 음악줄넘기용",
 }
 
+BILINGUAL_LANGS = ("en_1", "en_2", "en_3")
+ENGLISH_ONLY_LANGS = ("en_only_1", "en_only_2", "en_4", "en_5", "en_6")
+
 LANGUAGE_LEVELS: Dict[str, Dict[str, str]] = {
     "kr": {
         "label": "🇰🇷 한국어 전용",
@@ -59,6 +62,20 @@ LANGUAGE_LEVELS: Dict[str, Dict[str, str]] = {
         "desc": "짧은 한국어 힌트 + 미국 현장 실전 영어 (보통 속도)",
         "sample": "목 위아래! Put your hands on your hips, and move your head up and down slowly.",
         "en_rate": "-5%",
+    },
+    "en_only_1": {
+        "label": "🌱 완전초보 (100% 영어 · 아주 천천히)",
+        "short": "영어완전초보",
+        "desc": "한국어 없이 유치부·입문용 아주 짧은 2~4단어 기초 영어 (아주 천천히 또박또박)",
+        "sample": "Hands on hips. Look up, down!",
+        "en_rate": "-28%",
+    },
+    "en_only_2": {
+        "label": "🌿 초보 (100% 영어 · 천천히)",
+        "short": "영어초보",
+        "desc": "한국어 없이 초등 저학년용 쉬운 짧은 문장 영어 (천천히 또박또박)",
+        "sample": "Put your hands on your hips. Look up, look down.",
+        "en_rate": "-22%",
     },
     "en_4": {
         "label": "⭐⭐⭐⭐ 중상 (100% 영어 · 천천히)",
@@ -91,7 +108,7 @@ def get_english_speech_rate(lang: str) -> str:
 
 
 def normalize_lang_code(lang: str) -> str:
-    """Maps legacy or shorthand language keys into the 6 canonical tiers."""
+    """Maps legacy or shorthand language keys into the canonical tiers."""
     if not lang:
         return "kr"
     val = str(lang).strip().lower()
@@ -102,6 +119,8 @@ def normalize_lang_code(lang: str) -> str:
         "dual": "en_3",
         "en": "en_4",
         "en_advanced": "en_4",
+        "en_beginner": "en_only_1",
+        "en_basic": "en_only_2",
     }
     val = legacy_map.get(val, val)
     return val if val in LANGUAGE_LEVELS else "kr"
@@ -209,6 +228,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 크게 들이마시고 내쉬어요! Breathe in, out!",
             "en_2": "숨 크게 쉬고 내쉬어요! Deep breath, breathe out!",
             "en_3": "좋아요, 호흡! Breathe in, breathe out!",
+            "en_only_1": "Breathe in, breathe out!",
+            "en_only_2": "Good job! Breathe in, breathe out!",
             "en_4": "Good job! Deep breath in, breathe out!",
             "en_5": "Nice work! Deep breath in, and out!",
             "en_6": "Strong effort! Deep inhale, slow exhale!",
@@ -218,6 +239,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬며 다리 털어요! Shake your legs!",
             "en_2": "숨 쉬며 다리 털어줘요! Breathe, shake legs!",
             "en_3": "호흡하며 다리 풀기! Breathe and shake legs!",
+            "en_only_1": "Breathe! Shake your legs!",
+            "en_only_2": "Good! Breathe and shake your legs!",
             "en_4": "Great work! Breathe and shake your legs!",
             "en_5": "Nice jumps! Breathe and shake legs loose!",
             "en_6": "Way to work! Breathe, shake those legs out!",
@@ -227,6 +250,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "수고했어요! 팔다리 털어요! Shake out!",
             "en_2": "숨 쉬며 팔다리 털어요! Deep breath, shake out!",
             "en_3": "잘했어요! Take a breath and shake out!",
+            "en_only_1": "Breathe! Shake arms, legs!",
+            "en_only_2": "Good job! Breathe and shake out!",
             "en_4": "Awesome! Take a deep breath and shake out!",
             "en_5": "Great burpees! Catch your breath, shake loose!",
             "en_6": "Strong finish! Deep breath, shake everything loose!",
@@ -236,6 +261,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "잘했어요! 다리 털기! Shake your legs!",
             "en_2": "숨 고르며 다리 털어요! Catch breath, shake legs!",
             "en_3": "숨 쉬며 다리 풀기! Breathe, shake your legs!",
+            "en_only_1": "Breathe! Shake your legs!",
+            "en_only_2": "Good! Breathe and shake your legs!",
             "en_4": "Nice jumping! Catch breath, shake legs!",
             "en_5": "Good effort! Breathe and shake your legs!",
             "en_6": "High effort! Steady breath, shake legs out!",
@@ -245,6 +272,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬며 발목 털기! Shake your ankles!",
             "en_2": "발목과 다리 털어줘요! Breathe, shake legs!",
             "en_3": "좋아요! Breathe and shake ankles and legs!",
+            "en_only_1": "Breathe! Shake ankles, legs!",
+            "en_only_2": "Good jump! Breathe and shake your legs!",
             "en_4": "Great height! Breathe, shake ankles and legs!",
             "en_5": "Awesome jumps! Catch breath, shake calves out!",
             "en_6": "Explosive! Steady breath, shake legs out!",
@@ -254,6 +283,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "잘했어요! 코로 숨 쉬기! Inhale, exhale!",
             "en_2": "숨 크게 들이마시고 내쉬어요! Inhale, exhale!",
             "en_3": "호흡 가다듬기! In through nose, blow out!",
+            "en_only_1": "Breathe in, blow out!",
+            "en_only_2": "Good job! Breathe in, blow out slow!",
             "en_4": "Good speed! Breathe in, blow out slowly!",
             "en_5": "Fast feet! Deep breath in, steady out!",
             "en_6": "Great pace! Slow breath in, smooth exhale!",
@@ -263,6 +294,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬며 다리 털기! Shake your legs!",
             "en_2": "숨 고르며 다리 털어요! Breathe, shake legs!",
             "en_3": "호흡하며 다리 풀기! Breathe and shake legs!",
+            "en_only_1": "Breathe! Shake your legs!",
+            "en_only_2": "Nice! Breathe and shake your legs!",
             "en_4": "Nice lunges! Breathe and shake your legs!",
             "en_5": "Strong steps! Catch breath, shake thighs loose!",
             "en_6": "Clean lunges! Steady breath, shake legs out!",
@@ -272,6 +305,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬고 다리 풀기! Relax your legs!",
             "en_2": "숨 쉬며 다리 풀어요! Breathe, relax legs!",
             "en_3": "잘했어요! Deep breath, loosen your legs!",
+            "en_only_1": "Deep breath! Relax legs!",
+            "en_only_2": "Good! Deep breath and relax your legs!",
             "en_4": "Good control! Deep breath, loosen your legs!",
             "en_5": "Steady balance! Breathe deep, shake legs!",
             "en_6": "Solid! Inhale deep, shake the legs loose!",
@@ -281,6 +316,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "수고했어요! 다리 털기! Shake your legs!",
             "en_2": "숨 쉬며 다리 털어요! Deep breath, shake legs!",
             "en_3": "대단해요! Catch breath and shake your legs!",
+            "en_only_1": "Deep breath! Shake legs!",
+            "en_only_2": "Great job! Deep breath and shake legs!",
             "en_4": "Awesome finish! Catch breath, shake legs!",
             "en_5": "Power lunges! Deep breath, shake legs out!",
             "en_6": "Explosive finish! Breathe deep, shake legs loose!",
@@ -290,6 +327,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬며 다리 털기! Shake your legs!",
             "en_2": "숨 고르며 다리 털어요! Breathe, shake legs!",
             "en_3": "호흡하며 다리 풀기! Catch breath, shake legs!",
+            "en_only_1": "Breathe! Shake your legs!",
+            "en_only_2": "Good job! Breathe and shake your legs!",
             "en_4": "Good job! Breathe and shake your legs!",
             "en_5": "Nice work! Steady breath, shake legs!",
             "en_6": "Great effort! Catch breath, shake legs loose!",
@@ -299,6 +338,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 크게 쉬어요! Breathe in, breathe out!",
             "en_2": "숨 쉬며 호흡 가다듬어요! Breathe in, out!",
             "en_3": "잠깐 숨 고르기! Catch breath, inhale, exhale!",
+            "en_only_1": "Breathe in, breathe out!",
+            "en_only_2": "Good job! Breathe in, breathe out!",
             "en_4": "Good work! Deep breath in, let it out!",
             "en_5": "Nice effort! Deep inhale, slow exhale!",
             "en_6": "Strong effort! Steady breath in and out!",
@@ -310,6 +351,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬고 내쉬기! Breathe out!",
             "en_2": "호흡 가다듬어요! Deep breath!",
             "en_3": "숨 고르기! Breathe in, out!",
+            "en_only_1": "Breathe out!",
+            "en_only_2": "Deep breath!",
             "en_4": "Take a deep breath!",
             "en_5": "Deep breath in and out!",
             "en_6": "Catch your breath!",
@@ -319,6 +362,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "다리 털기! Shake legs!",
             "en_2": "다리 가볍게 털어요! Shake legs!",
             "en_3": "다리 풀기! Breathe, shake legs!",
+            "en_only_1": "Shake legs!",
+            "en_only_2": "Shake your legs!",
             "en_4": "Breathe and shake legs!",
             "en_5": "Shake out your legs!",
             "en_6": "Breathe, shake legs loose!",
@@ -328,6 +373,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "팔다리 털기! Shake out!",
             "en_2": "팔다리 가볍게 털어요! Shake out!",
             "en_3": "숨 쉬며 풀기! Breathe, shake!",
+            "en_only_1": "Shake out!",
+            "en_only_2": "Breathe, shake out!",
             "en_4": "Deep breath, shake out!",
             "en_5": "Breathe, shake it out!",
             "en_6": "Quick breath, shake loose!",
@@ -337,6 +384,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "다리 털기! Shake legs!",
             "en_2": "숨 고르며 다리 털기! Shake legs!",
             "en_3": "다리 풀기! Breathe, shake!",
+            "en_only_1": "Shake legs!",
+            "en_only_2": "Breathe, shake legs!",
             "en_4": "Catch breath, shake legs!",
             "en_5": "Breathe and shake legs!",
             "en_6": "Quick breath, shake legs!",
@@ -346,6 +395,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "발목 털기! Shake legs!",
             "en_2": "다리 털어요! Shake legs!",
             "en_3": "발목 풀기! Shake ankles!",
+            "en_only_1": "Shake ankles!",
+            "en_only_2": "Shake your legs!",
             "en_4": "Breathe, shake legs!",
             "en_5": "Shake ankles and legs!",
             "en_6": "Quick breath, shake legs!",
@@ -355,6 +406,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "코로 숨 쉬기! Breathe slow!",
             "en_2": "숨 길게 내쉬어요! Breathe out!",
             "en_3": "호흡 정돈! Inhale, exhale!",
+            "en_only_1": "Breathe slow!",
+            "en_only_2": "Breathe in, out!",
             "en_4": "Deep breath in and out!",
             "en_5": "Inhale deep, exhale slow!",
             "en_6": "Steady breath, relax!",
@@ -364,6 +417,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "다리 털기! Shake legs!",
             "en_2": "다리 털어요! Shake legs!",
             "en_3": "다리 풀기! Breathe, shake!",
+            "en_only_1": "Shake legs!",
+            "en_only_2": "Shake your legs!",
             "en_4": "Breathe and shake legs!",
             "en_5": "Shake out your legs!",
             "en_6": "Quick breath, shake legs!",
@@ -373,6 +428,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "다리 풀기! Relax legs!",
             "en_2": "다리 풀어요! Relax legs!",
             "en_3": "다리 풀기! Shake legs!",
+            "en_only_1": "Relax legs!",
+            "en_only_2": "Relax your legs!",
             "en_4": "Take a breath, relax!",
             "en_5": "Breathe, loosen legs!",
             "en_6": "Deep breath, shake legs!",
@@ -382,6 +439,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "허벅지 털기! Shake legs!",
             "en_2": "다리 털어요! Shake legs!",
             "en_3": "다리 풀기! Catch breath!",
+            "en_only_1": "Shake legs!",
+            "en_only_2": "Deep breath, shake!",
             "en_4": "Deep breath, shake legs!",
             "en_5": "Breathe, shake thighs!",
             "en_6": "Catch breath, shake loose!",
@@ -391,6 +450,8 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "다리 털기! Shake legs!",
             "en_2": "다리 털어요! Shake legs!",
             "en_3": "호흡하며 풀기! Shake legs!",
+            "en_only_1": "Shake legs!",
+            "en_only_2": "Breathe, shake legs!",
             "en_4": "Breathe and shake legs!",
             "en_5": "Shake out your legs!",
             "en_6": "Breathe, shake legs loose!",
@@ -400,11 +461,126 @@ CONDITIONING_RECOVERY_CUES: Dict[str, Dict[str, Dict[str, str]]] = {
             "en_1": "숨 쉬고 내쉬기! Breathe out!",
             "en_2": "호흡 가다듬어요! Deep breath!",
             "en_3": "잠깐 호흡! Catch breath!",
+            "en_only_1": "Breathe out!",
+            "en_only_2": "Deep breath!",
             "en_4": "Take a deep breath!",
             "en_5": "Catch your breath!",
             "en_6": "Deep breath, reset!",
         },
     },
+}
+
+
+def _extract_english_only(text: str) -> str:
+    """Extracts pure English clauses without any Hangul characters, preserving '...' pauses."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if not re.search(r"[\uAC00-\uD7A3]", raw):
+        return raw
+
+    def _clean_seg(seg: str) -> str:
+        # Remove numeric+Hangul counts (e.g. '10회!') and Hangul words/syllables
+        no_kr = re.sub(r"\d+\s*[\uAC00-\uD7A3\u3130-\u318F]+[!,\.\?]*", " ", seg)
+        no_kr = re.sub(r"[\uAC00-\uD7A3\u3130-\u318F]+[!,\.\?]*", " ", no_kr)
+        no_kr = re.sub(r"^\s*\d+\s+", "", no_kr)
+        no_kr = re.sub(r"\s+", " ", no_kr).strip(" ,.-")
+        return no_kr
+
+    if re.search(r"\.{2,}|…", raw):
+        parts = [p.strip() for p in re.split(r"\s*(?:\.{2,}|…)\s*", raw) if p.strip()]
+        cleaned_parts = [_clean_seg(p) for p in parts]
+        cleaned_parts = [p for p in cleaned_parts if re.search(r"[A-Za-z]{2,}", p)]
+        if cleaned_parts:
+            out = " ... ".join(cleaned_parts)
+            return out if out[-1] in ".!?" else out + "!"
+        return ""
+
+    out = _clean_seg(raw)
+    if not re.search(r"[A-Za-z]{2,}", out):
+        return ""
+    return out if out[-1] in ".!?" else out + "!"
+
+
+EN_ONLY_BEGINNER_MAP: Dict[str, Dict[str, str]] = {
+    "open_start": {"inst_1": "Class starts. Get ready!", "short_1": "Class start!"},
+    "open_review_5m": {"inst_1": "Practice five minutes!", "short_1": "Review time!"},
+    "open_review_detail": {"inst_1": "Stand tall. Practice carefully!", "short_1": "Good posture!"},
+    "open_review_remain": {"inst_1": "Finish up! Get ready!", "short_1": "Finish up!"},
+    "open_lineup": {"inst_1": "Line up straight!", "short_1": "Line up!"},
+    "open_attention": {"inst_1": "Stand tall. Attention!", "short_1": "Attention!"},
+    "open_salute_flag": {
+        "inst_1": "Face the flag. Salute! ... Return!",
+        "inst_2": "Face the flag. Hand over your heart, salute! ... Return!",
+        "short_1": "Salute! ... Return!",
+        "short_2": "Salute! ... Return!",
+    },
+    "open_meditation": {
+        "inst_1": "Close your eyes! ... Open!",
+        "inst_2": "Close your eyes and breathe slowly! ... Open your eyes!",
+        "short_1": "Close eyes! ... Open!",
+        "short_2": "Close eyes! ... Open!",
+    },
+    "open_bow_master": {"inst_1": "Face Master. Bow!", "short_1": "Bow!"},
+    "hk_neck_ud": {"inst_1": "Hands on hips. Look up, down!", "short_1": "Look up, down!"},
+    "hk_neck_lr": {"inst_1": "Look left and right!", "short_1": "Left, right!"},
+    "hk_neck_circle": {"inst_1": "Roll head. Big circle!", "short_1": "Big circle!"},
+    "hk_knee_bend": {"inst_1": "Hands on knees. Bend, up!", "short_1": "Bend, up!"},
+    "hk_knee_circle": {"inst_1": "Feet together. Circle knees!", "short_1": "Circle knees!"},
+    "hk_knee_short_l": {"inst_1": "Step left. Bend left knee!", "short_1": "Left side!"},
+    "hk_knee_short_r": {"inst_1": "The other side!", "short_1": "The other side!"},
+    "hk_knee_deep_l": {"inst_1": "Legs wide! Bend left low!", "short_1": "Deep left!"},
+    "hk_knee_deep_r": {"inst_1": "The other side!", "short_1": "The other side!"},
+    "hk_pelvis": {"inst_1": "Hands on legs. Twist shoulders!", "short_1": "Twist!"},
+    "hk_waist": {"inst_1": "Hands on hips. Big circles!", "short_1": "Hip circles!"},
+    "hk_forward_back": {"inst_1": "Touch down! Bend back!", "short_1": "Touch, back!"},
+    "hk_torso_twist": {"inst_1": "Hands up. Twist left, right!", "short_1": "Twist!"},
+    "hk_shoulder": {"inst_1": "Big arm circles!", "short_1": "Arm circles!"},
+    "hk_jumping_jack": {"inst_1": "Jump wide, hands up!", "short_1": "Jumping jacks!"},
+    "hk_jumping_jack_3x1": {"inst_1": "Jump and clap! Three times!", "short_1": "Three jacks!"},
+    "hk_squat_jump": {"inst_1": "Squat low, jump high!", "short_1": "Squat jump!"},
+    "hk_squat_jump_3x1": {"inst_1": "Squat and jump! Three times!", "short_1": "Three jumps!"},
+    "hk_burpee": {"inst_1": "Hands down! Kick back, jump!", "short_1": "Burpees!"},
+    "hk_burpee_3x1": {"inst_1": "Burpees! Three times fast!", "short_1": "Three burpees!"},
+    "hk_tuck_jump": {"inst_1": "Jump high! Knees up!", "short_1": "Knees up!"},
+    "hk_sargent_jump": {"inst_1": "Jump up high! Reach up!", "short_1": "Jump high!"},
+    "hk_foot_touch_run": {"inst_1": "Run fast! Tap your feet!", "short_1": "Fast feet!"},
+    "hk_front_lunge": {"inst_1": "Big step forward! Bend down!", "short_1": "Front lunge!"},
+    "hk_back_lunge": {"inst_1": "Step back! Bend low!", "short_1": "Back lunge!"},
+    "hk_jump_lunge": {"inst_1": "Jump! Switch legs!", "short_1": "Switch!"},
+    "hk_sit_down": {"inst_1": "Sit down. Legs straight!", "short_1": "Sit down!"},
+    "hk_sit_forward": {"inst_1": "Knees straight. Touch your toes!", "short_1": "Touch toes!"},
+    "hk_ankle_r_on_l": {"inst_1": "Left foot up. Roll ankle!", "short_1": "Left ankle!"},
+    "hk_grab_ankle_fwd": {"inst_1": "Lean forward. Hold ankle!", "short_1": "Grab ankle!"},
+    "hk_outer_foot_push": {"inst_1": "Hold foot. Push knee down!", "short_1": "Push knee!"},
+    "hk_ankle_l_on_r": {"inst_1": "Right foot up. Roll ankle!", "short_1": "Right ankle!"},
+    "hk_butterfly_bounce": {"inst_1": "Feet together. Bounce knees!", "short_1": "Butterfly!"},
+    "hk_butterfly_fold": {"inst_1": "Hold toes. Head down!", "short_1": "Head down!"},
+    "hk_straddle_center": {"inst_1": "Legs wide! Reach middle!", "short_1": "Middle!"},
+    "hk_straddle_left": {"inst_1": "Both hands to left foot!", "short_1": "Left foot!"},
+    "hk_straddle_right": {"inst_1": "The other side!", "short_1": "The other side!"},
+    "hk_lie_leg_raise": {"inst_1": "Lie down. Legs up and down!", "short_1": "Leg lifts!"},
+    "hk_lie_feet_mat": {"inst_1": "Feet up! Hold it!", "short_1": "Hold up!"},
+    "hk_lie_leg_open_close": {"inst_1": "Legs up! Open and close!", "short_1": "Open, close!"},
+    "hk_lie_bridge": {"inst_1": "Knees bent. Hips up, hold!", "short_1": "Hips up!"},
+    "hk_lie_front_kick": {"inst_1": "Lie back. Kick up high!", "short_1": "Front kick!"},
+    "hk_lie_outer_kick": {"inst_1": "Turn side. Push kick out!", "short_1": "Push kick!"},
+    "jr_wrist_ankle": {"inst_1": "Shake wrists and ankles!", "short_1": "Wrists, ankles!"},
+    "jr_neck_quick": {"inst_1": "Hands on hips. Move head!", "short_1": "Neck!"},
+    "jr_shoulder_wrist": {"inst_1": "Elbows in. Circle wrists!", "short_1": "Circle arms!"},
+    "jr_knee_bounce": {"inst_1": "Hands on knees. Bend lightly!", "short_1": "Knee bend!"},
+    "jr_waist_light": {"inst_1": "Hands on hips. Hip circles!", "short_1": "Hip circles!"},
+    "jr_ankle_hop": {"inst_1": "Heels up. Light bounce!", "short_1": "Bounce!"},
+    "jr_calf_achilles_l": {"inst_1": "Right foot forward. Left heel down!", "short_1": "Left calf!"},
+    "jr_calf_achilles_r": {"inst_1": "The other side!", "short_1": "The other side!"},
+    "jr_quad_l": {"inst_1": "Stand tall. Hold left foot!", "short_1": "Left foot!"},
+    "jr_quad_r": {"inst_1": "The other side!", "short_1": "The other side!"},
+    "jr_sit_ankle_roll": {"inst_1": "Sit down. Roll ankles, toes!", "short_1": "Roll ankles!"},
+    "jr_hamstring_reach": {"inst_1": "Legs straight. Pull toes back!", "short_1": "Pull toes!"},
+    "jr_butterfly_hip": {"inst_1": "Feet together. Knees down!", "short_1": "Butterfly!"},
+    "jr_straddle_stretch": {"inst_1": "Legs wide! Left, right, middle!", "short_1": "Left, right!"},
+    "jr_arm_forearm": {"inst_1": "Pull arm across. Stretch wrist!", "short_1": "Arm stretch!"},
+    "jr_breathing_cool": {"inst_1": "Arms up, breathe in. Breathe out!", "short_1": "Breathe in, out!"},
 }
 
 
@@ -434,7 +610,7 @@ def _mv(
     en6: Optional[str] = None,
     short_en6: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Builds a canonical movement dictionary with all 7 language tiers (kr, en_1~en_6)."""
+    """Builds a canonical movement dictionary with all 9 language tiers (kr, en_1~en_3, en_only_1~2, en_4~6)."""
     if en6 is None:
         inst_4, inst_5, inst_6 = en4, en4, en5
     else:
@@ -444,6 +620,12 @@ def _mv(
         sc_4, sc_5, sc_6 = short_en4, short_en4, short_en5
     else:
         sc_4, sc_5, sc_6 = short_en4, short_en5, short_en6
+
+    beg = EN_ONLY_BEGINNER_MAP.get(mov_id, {})
+    eo2_inst = beg.get("inst_2") or _extract_english_only(en1) or _extract_english_only(inst_4) or name_en
+    eo2_short = beg.get("short_2") or _extract_english_only(short_en1) or _extract_english_only(sc_4) or name_en
+    eo1_inst = beg.get("inst_1") or eo2_short or name_en
+    eo1_short = beg.get("short_1") or eo2_short or name_en
 
     return {
         "id": mov_id,
@@ -457,6 +639,8 @@ def _mv(
         "instruction_en_1": en1,
         "instruction_en_2": en2,
         "instruction_en_3": en3,
+        "instruction_en_only_1": eo1_inst,
+        "instruction_en_only_2": eo2_inst,
         "instruction_en_4": inst_4,
         "instruction_en_5": inst_5,
         "instruction_en_6": inst_6,
@@ -464,6 +648,8 @@ def _mv(
         "short_cue_en_1": short_en1,
         "short_cue_en_2": short_en2,
         "short_cue_en_3": short_en3,
+        "short_cue_en_only_1": eo1_short,
+        "short_cue_en_only_2": eo2_short,
         "short_cue_en_4": sc_4,
         "short_cue_en_5": sc_5,
         "short_cue_en_6": sc_6,
@@ -1748,6 +1934,14 @@ START_CUES: Dict[str, List[str]] = {
         "모두 정렬! 다치지 않게 몸을 부드럽게 풀어줍니다! Let's warm up our bodies together. Ready, go!",
         "큰 소리로 구령 붙이며 준비운동 시작합니다! Loud voices and follow me. Ready, go!",
     ],
+    "en_only_1": [
+        "Stand tall. Warm up time! Ready, go!",
+        "Line up! Let's warm up. Go!",
+    ],
+    "en_only_2": [
+        "Everyone, stand tall! Let's warm up together. Ready, go!",
+        "Line up straight! Time to warm up safely. Ready, go!",
+    ],
     "en_4": [
         "Attention everyone! Let's warm up our bodies safely and get ready. Ready, go!",
         "Line up tall! Time to stretch and warm up our muscles. Follow my count!",
@@ -1779,6 +1973,14 @@ END_CUES: Dict[str, List[str]] = {
         "수고하셨습니다! 호흡 가다듬고 다음 훈련을 준비하세요! Awesome job. Get ready.",
         "몸풀기 완료! 바른 자세로 정리하고 대기합니다! Great work everyone.",
     ],
+    "en_only_1": [
+        "Good job! Get some water!",
+        "All done! Very good!",
+    ],
+    "en_only_2": [
+        "Good job everyone! Get some water and get ready!",
+        "Warm-up done! Stand tall and get ready!",
+    ],
     "en_4": [
         "Awesome job everyone! Catch your breath, get some water, and get ready for class!",
         "Warm-up is done! Line up tall and get ready for the main training!",
@@ -1802,6 +2004,8 @@ def get_default_start_cue(sport_type: str, lang: str) -> str:
             "en_1": "줄넘기 전 손목 발목 풀기 시작합니다! Jump rope warm up. Ready, go!",
             "en_2": "줄넘기 전에 손목, 발목, 종아리를 풀어줍니다! Let's warm up your wrists, ankles, and calves. Ready, go!",
             "en_3": "음악줄넘기 준비운동 시작! 손목, 발목, 다리를 충분히 풀어줍니다! Let's warm up for jump rope!",
+            "en_only_1": "Jump rope warm-up! Wrists and ankles! Ready, go!",
+            "en_only_2": "Jump rope warm-up! Warm up your wrists and ankles. Ready, go!",
             "en_4": "Jump rope warm-up starts now! Let's warm up our wrists, ankles, and calves. Ready, go!",
             "en_5": "Jump rope warm-up starts now! Loosen your wrists, ankles, and calves together. Ready, go!",
             "en_6": "Music jump rope warm-up starts now! Shake loose your wrists, ankles, and calves—ready, go!",
@@ -2030,19 +2234,36 @@ class WarmupEngine:
         mode: str = "detailed",
         lang_order: str = "en_first",
     ) -> Tuple[str, str]:
-        """7단계 언어 코드(kr, en_1~en_6) 및 언어 순서에 따라 동작 명칭과 사범 멘트를 추출."""
+        """언어 코드(kr, en_1~en_3, en_only_1~2, en_4~6) 및 언어 순서에 따라 동작 명칭과 사범 멘트를 추출."""
         lg = normalize_lang_code(lang)
 
         if lg == "kr":
             name = mov.get("name_kr") or mov.get("name_en") or ""
-        elif lg in ("en_4", "en_5", "en_6"):
+        elif lg in ENGLISH_ONLY_LANGS:
             name = mov.get("name_en") or mov.get("name_kr") or ""
         else:
             n_kr = mov.get("name_kr", "")
             n_en = mov.get("name_en", "")
             name = f"{n_kr} ({n_en})" if (n_kr and n_en) else (n_kr or n_en)
 
-        if mode == "detailed":
+        key_prefix = "instruction" if mode == "detailed" else "short_cue"
+        if lg in ("en_only_1", "en_only_2"):
+            master_mov = cls.get_movement_dict().get(mov.get("id", ""), {})
+            raw_direct = (mov.get(f"{key_prefix}_{lg}") or "").strip()
+            raw_master = (master_mov.get(f"{key_prefix}_{lg}") or "").strip()
+            cue = (
+                raw_direct
+                or raw_master
+                or _extract_english_only(mov.get(f"{key_prefix}_en_1") or "")
+                or _extract_english_only(mov.get(f"{key_prefix}_en_4") or "")
+                or _extract_english_only(mov.get(f"instruction_{lg}") or "")
+                or _extract_english_only(mov.get("instruction_en_1") or "")
+                or mov.get("name_en")
+                or ""
+            )
+            if re.search(r"[\uAC00-\uD7A3]", str(cue)):
+                cue = _extract_english_only(str(cue)) or (mov.get("name_en") or "")
+        elif mode == "detailed":
             cue = (
                 mov.get(f"instruction_{lg}")
                 or (mov.get("instruction_en_5") or mov.get("instruction_en_4") if lg == "en_6" else None)
@@ -2050,7 +2271,7 @@ class WarmupEngine:
                 or mov.get("instruction_mix" if lg == "en_1" else "")
                 or mov.get("instruction_dual" if lg in ("en_2", "en_3") else "")
                 or mov.get("instruction_en" if lg.startswith("en_") else "")
-                or mov.get("desc_en" if lg in ("en_4", "en_5", "en_6") else "")
+                or mov.get("desc_en" if lg in ENGLISH_ONLY_LANGS else "")
                 or mov.get("desc_kr")
                 or mov.get("instruction_kr")
                 or ""
@@ -2067,7 +2288,7 @@ class WarmupEngine:
             )
 
         cue_str = str(cue).strip()
-        if lg in ("en_1", "en_2", "en_3") and lang_order == "en_first" and cue_str:
+        if lg in BILINGUAL_LANGS and lang_order == "en_first" and cue_str:
             if re.search(r"\.{2,}|…", cue_str):
                 segs = [p.strip() for p in re.split(r"\s*(?:\.{2,}|…)\s*", cue_str) if p.strip()]
                 cue_str = " ... ".join(cls.reorder_bilingual_text(seg, "en_first") for seg in segs)
@@ -2114,7 +2335,7 @@ class WarmupEngine:
         if new_name is not None:
             clean_name = new_name.strip()
             if clean_name:
-                if lg in ("en_4", "en_5", "en_6"):
+                if lg in ENGLISH_ONLY_LANGS:
                     mov["name_en"] = clean_name
                 else:
                     # "한글명 (영문명)" 형태면 한글명과 영문명 모두 분리 저장
@@ -2466,7 +2687,7 @@ class WarmupEngine:
         """7단계 언어 난이도 및 사용자 선택 간격(0.4~1.0초)에 맞춘 리듬 구령 이벤트 생성."""
         lg = normalize_lang_code(lang)
         ct = LEGACY_COUNT_TYPE_MAP.get(count_type, count_type)
-        use_en_count = lg in ("en_2", "en_3", "en_4", "en_5", "en_6")
+        use_en_count = lg in ("en_2", "en_3") or lg in ENGLISH_ONLY_LANGS
         c_events: List[Dict[str, Any]] = []
         t = start_time
 
@@ -2641,6 +2862,11 @@ class WarmupEngine:
                     "하나! Hip up!", "바로!", "둘! Hold high!",
                     "셋! 10초 유지! Ten seconds!", "5초 전!", "바로! Good job!"
                 )
+            elif lg == "en_only_1":
+                h1, down, h2, h3, warn5, done = (
+                    "One! Hips up!", "Down!", "Two! Up high!",
+                    "Three! Hold ten seconds!", "Five seconds!", "Down! Good job!"
+                )
             else:
                 h1, down, h2, h3, warn5, done = (
                     "One, lift and hold!", "Down!", "Two, hold high!",
@@ -2673,6 +2899,9 @@ class WarmupEngine:
             elif lg in ("en_1", "en_2", "en_3"):
                 pre_cue = "깊게 호흡하며 유지! Five seconds!"
                 relax_cue = "바로! Relax!"
+            elif lg == "en_only_1":
+                pre_cue = "Hold it! Five seconds!"
+                relax_cue = "Relax!"
             else:
                 pre_cue = "Keep breathing steadily... five seconds left!"
                 relax_cue = "Relax!"
@@ -2698,6 +2927,13 @@ class WarmupEngine:
                     ("길게 내쉽니다... Breathe out!", 2.0, 2.2),
                     ("한 번 더 들이마시고... Deep breath in!", 2.0, 2.0),
                     ("편안하게 내쉽니다... Relax!", 2.0, 1.5),
+                ]
+            elif lg == "en_only_1":
+                steps = [
+                    ("Breathe in...", 1.6, 2.0),
+                    ("Breathe out...", 1.6, 2.2),
+                    ("Breathe in...", 1.6, 2.0),
+                    ("Relax.", 1.5, 1.5),
                 ]
             else:
                 steps = [

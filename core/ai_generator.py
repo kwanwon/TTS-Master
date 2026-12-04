@@ -1069,6 +1069,16 @@ class AIGenerator:
                 "영어 중(한·영 · 보통 속도) 모드입니다. 짧은 한국어 힌트 뒤에 익숙해진 현장 실전 영어 문장으로 이어집니다.\n"
                 "예시(instruction_lang): '목 위아래! Put your hands on your hips, and move your head up and down slowly.'"
             ),
+            "en_only_1": (
+                "완전초보 (100% 영어 · 아주 천천히) 모드입니다. 한국어 없이 유치부·입문생도 바로 알아듣는 2~5단어 아주 쉬운 영어로만 작성하세요.\n"
+                "어려운 단어·긴 문장·한국어 절대 금지!\n"
+                "예시(instruction_lang): 'Hands on hips. Look up, down!'"
+            ),
+            "en_only_2": (
+                "초보 (100% 영어 · 천천히) 모드입니다. 한국어 없이 초등 저학년도 쉽게 따라 하는 짧고 명확한 1문장 영어로만 작성하세요.\n"
+                "어려운 단어·한국어 절대 금지!\n"
+                "예시(instruction_lang): 'Put your hands on your hips. Look up, look down.'"
+            ),
             "en_4": (
                 "영어 중상(100% 영어 · 천천히) 모드입니다. 한국어 없이 위 단계에서 아이들이 계속 들어 익숙해진 쉬운 미국 현장 실전 영어로만 작성하세요.\n"
                 "어려운 의학·해부학 단어(cervical, flexion, gastrocnemius, plyometric 등)는 절대 쓰지 마세요!\n"
@@ -1222,6 +1232,8 @@ class AIGenerator:
                 "instruction_en_1": inst_lang if lg == "en_1" else f"{inst_kr} {name_en}!",
                 "instruction_en_2": inst_lang if lg == "en_2" else f"{inst_kr} {name_en}!",
                 "instruction_en_3": inst_lang if lg == "en_3" else f"{inst_kr} {name_en}!",
+                "instruction_en_only_1": inst_lang if lg == "en_only_1" else f"{name_en}! Go!",
+                "instruction_en_only_2": inst_lang if lg == "en_only_2" else f"{name_en}! Ready, go!",
                 "instruction_en_4": inst_lang if lg == "en_4" else name_en,
                 "instruction_en_5": inst_lang if lg == "en_5" else name_en,
                 "instruction_en_6": inst_lang if lg == "en_6" else name_en,
@@ -1229,6 +1241,8 @@ class AIGenerator:
                 "short_cue_en_1": short_cue if lg == "en_1" else f"{name_kr}! {name_en}!",
                 "short_cue_en_2": short_cue if lg == "en_2" else f"{name_kr}! {name_en}!",
                 "short_cue_en_3": short_cue if lg == "en_3" else f"{name_kr}! {name_en}!",
+                "short_cue_en_only_1": short_cue if lg == "en_only_1" else f"{name_en}!",
+                "short_cue_en_only_2": short_cue if lg == "en_only_2" else f"{name_en}, go!",
                 "short_cue_en_4": short_cue if lg == "en_4" else f"{name_en}, go!",
                 "short_cue_en_5": short_cue if lg == "en_5" else f"{name_en}, go!",
                 "short_cue_en_6": short_cue if lg == "en_6" else f"{name_en}, begin!",
@@ -1271,6 +1285,8 @@ class AIGenerator:
             "en_1": "영어 최하(한·영 · 아주 천천히): 실제 미국 체육관·도장에서 쓰는 쉬운 기본 영어(Put your hands on your hips, Spread your legs wide 등)로 한국어와 함께 작성하세요. 어려운 단어·콩글리시 금지. short_cue는 짧게.",
             "en_2": "영어 하(한·영 · 천천히): 같은 쉬운 미국 현장 영어로 손·발 위치와 방향을 한국어와 함께 명확히 작성하세요. short_cue는 짧게.",
             "en_3": "영어 중(한·영 · 보통 속도): 짧은 한국어 힌트 뒤 익숙한 미국 현장 실전 영어 문장으로 작성하세요. short_cue는 짧게.",
+            "en_only_1": "완전초보(100% 영어 · 아주 천천히): 한국어 없이 유치부도 이해하는 2~5단어 아주 쉬운 영어로만 작성하세요. 긴 문장·한글 금지!",
+            "en_only_2": "초보(100% 영어 · 천천히): 한국어 없이 초등 저학년도 쉽게 따라 하는 짧은 기초 영어 문장으로만 작성하세요. 한글·어려운 단어 금지!",
             "en_4": "영어 중상(100% 영어 · 천천히): 한국어 없이 아이들이 반복해 들어 익숙한 쉬운 미국 현장 영어로만 작성하세요. 의학/해부학 용어(cervical, flexion, gastrocnemius 등) 절대 금지!",
             "en_5": "영어 상(100% 영어 · 보통 속도): 한국어 없이 같은 쉬운 미국 현장 실전 영어를 자연스러운 보통 속도로 작성하세요. 의학/해부학 용어 절대 금지!",
             "en_6": "영어 최상(100% 영어 · 원어민 속도): 어려운 전문용어 대신 같은 익숙한 실전 현장 영어를 활기차게 작성하세요. 의학/해부학 용어 절대 금지!",

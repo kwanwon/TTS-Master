@@ -37,6 +37,8 @@ from core.warmup_engine import (
     WarmupPatternManager,
     SPORT_TYPES,
     LANGUAGE_LEVELS,
+    BILINGUAL_LANGS,
+    ENGLISH_ONLY_LANGS,
     WARMUP_SECTIONS,
     COUNT_TYPE_LABELS,
     LEGACY_COUNT_TYPE_MAP,
@@ -197,7 +199,7 @@ class WarmupSynthThread(QThread):
             return await self._synth_single_edge(
                 clean_txt, ko_voice, out_wav, rate=rate, tight_trim=tight_trim
             )
-        if lang in ("en_4", "en_5", "en_6") or not re.search(r"[\uAC00-\uD7A3]", clean_txt):
+        if lang in ENGLISH_ONLY_LANGS or not re.search(r"[\uAC00-\uD7A3]", clean_txt):
             return await self._synth_single_edge(
                 clean_txt, en_voice, out_wav, rate=eff_en_rate, tight_trim=tight_trim
             )
@@ -724,7 +726,7 @@ class MovementEditDialog(QDialog):
         super().__init__(parent)
         self._mov = copy.deepcopy(mov)
         self._sport_type = sport_type
-        self._en_tiers = ["en_1", "en_2", "en_3", "en_4", "en_5", "en_6"]
+        self._en_tiers = ["en_1", "en_2", "en_3", "en_only_1", "en_only_2", "en_4", "en_5", "en_6"]
         norm_lang = normalize_lang_code(current_lang)
         self._active_tier = norm_lang if norm_lang in self._en_tiers else "en_2"
 
@@ -1077,9 +1079,9 @@ class WarmupDialog(QDialog):
         content_layout.addWidget(grp_course)
 
         # ================================================================
-        # [기본 간단 설정 2] 영어 난이도 6단계 + 한국어 전용 (총 7단계)
+        # [기본 간단 설정 2] 구령 언어 & 영어 난이도 (한·영 3단계 · 100% 영어 5단계)
         # ================================================================
-        grp_lang = QGroupBox("2. 🌍 구령 언어 & 영어 난이도 (최하 ~ 최상 6단계)")
+        grp_lang = QGroupBox("2. 🌍 구령 언어 & 영어 난이도 (한·영 3단계 · 100% 영어 5단계)")
         grp_lang.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_lang = QVBoxLayout(grp_lang)
 
@@ -1087,24 +1089,22 @@ class WarmupDialog(QDialog):
         self.lang_radios: Dict[str, QRadioButton] = {}
         self.lang_group = QButtonGroup(self)
 
-        row0_keys = ["kr", "en_1", "en_2", "en_3"]
-        row1_keys = ["en_4", "en_5", "en_6"]
-        for col, lk in enumerate(row0_keys):
-            info = LANGUAGE_LEVELS[lk]
-            rb = QRadioButton(info["label"])
-            rb.setStyleSheet("font-size: 12px; font-weight: bold;")
-            rb.setToolTip(info["desc"])
-            self.lang_radios[lk] = rb
-            self.lang_group.addButton(rb, col)
-            grid_lang.addWidget(rb, 0, col)
-        for col, lk in enumerate(row1_keys):
-            info = LANGUAGE_LEVELS[lk]
-            rb = QRadioButton(info["label"])
-            rb.setStyleSheet("font-size: 12px; font-weight: bold;")
-            rb.setToolTip(info["desc"])
-            self.lang_radios[lk] = rb
-            self.lang_group.addButton(rb, 4 + col)
-            grid_lang.addWidget(rb, 1, col)
+        row_groups = [
+            ["kr", "en_1", "en_2", "en_3"],
+            ["en_only_1", "en_only_2", "en_4"],
+            ["en_5", "en_6"],
+        ]
+        btn_id = 0
+        for r_idx, keys in enumerate(row_groups):
+            for c_idx, lk in enumerate(keys):
+                info = LANGUAGE_LEVELS[lk]
+                rb = QRadioButton(info["label"])
+                rb.setStyleSheet("font-size: 12px; font-weight: bold;")
+                rb.setToolTip(info["desc"])
+                self.lang_radios[lk] = rb
+                self.lang_group.addButton(rb, btn_id)
+                grid_lang.addWidget(rb, r_idx, c_idx)
+                btn_id += 1
 
         self.lang_radios["en_2"].setChecked(True)
         self.lang_group.buttonClicked.connect(self.on_language_changed)
@@ -1664,7 +1664,7 @@ class WarmupDialog(QDialog):
         lg = self.get_current_lang()
         info = LANGUAGE_LEVELS.get(lg, LANGUAGE_LEVELS["kr"])
         sample = info["sample"]
-        if lg in ("en_1", "en_2", "en_3"):
+        if lg in BILINGUAL_LANGS:
             sample = WarmupEngine.reorder_bilingual_text(sample, self.get_current_lang_order())
         self.lbl_lang_sample.setText(f"💬 미리보기 ({info['desc']}): \"{sample}\"")
 
@@ -2209,6 +2209,8 @@ class WarmupDialog(QDialog):
             "instruction_en_1": f"{n}! Ready!",
             "instruction_en_2": f"{n}! Ready, go!",
             "instruction_en_3": f"{n}! Let's go!",
+            "instruction_en_only_1": f"{n}! Go!",
+            "instruction_en_only_2": f"{n}! Ready, go!",
             "instruction_en_4": f"{n}! Ready, go!",
             "instruction_en_5": f"{n}! Ready, go!",
             "instruction_en_6": f"{n}! Ready, go!",
@@ -2216,6 +2218,8 @@ class WarmupDialog(QDialog):
             "short_cue_en_1": f"{n}! Go!",
             "short_cue_en_2": f"{n}! Go!",
             "short_cue_en_3": f"{n}! Let's go!",
+            "short_cue_en_only_1": f"{n}!",
+            "short_cue_en_only_2": f"{n}! Go!",
             "short_cue_en_4": f"{n}, go!",
             "short_cue_en_5": f"{n}, go!",
             "short_cue_en_6": f"{n}, begin!",
