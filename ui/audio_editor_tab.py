@@ -43,7 +43,7 @@ class AudioProcessorThread(QThread):
                     end_ms = int((item['time'] + max(dur_sec, 0.0)) * 1000)
                     if end_ms > max_end_ms:
                         max_end_ms = end_ms
-                bgm = AudioSegment.silent(duration=max_end_ms) # 전체 길이 한 번에 할당
+                bgm = AudioSegment.silent(duration=max_end_ms, frame_rate=44100) # 전체 길이 한 번에 할당 (44.1kHz 표준 고정)
                 self.progress.emit(30)
                 
                 for idx, item in enumerate(timeline_data):
@@ -528,6 +528,7 @@ class AudioEditorTab(QWidget):
 
         if not self.is_playing:
             try:
+                pygame.mixer.music.stop()
                 pygame.mixer.music.load(self.auto_mix_path)
                 pygame.mixer.music.set_volume(1.0)
                 # Pygame music start offset은 초 단위로 동작
@@ -573,9 +574,16 @@ class AudioEditorTab(QWidget):
     def on_slider_released(self):
         val = self.slider.value()
         self.current_time = (val / 1000.0) * self.bgm_length
+        self.is_paused = False
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+        except Exception:
+            pass
         self.update_ui_time()
         self.timeline_view.set_playhead_time(self.current_time)
         if self._was_playing:
+            self.is_playing = False
             self.play_timeline()
 
     # --- 에셋 관리 및 타임라인 로직 ---
@@ -764,9 +772,17 @@ class AudioEditorTab(QWidget):
     def on_playhead_seek(self, time_sec, is_release):
         self.current_time = time_sec
         self.update_ui_time()
-        if is_release and self.is_playing:
-            self.is_playing = False # 일시정지 상태로 만들어서 play_timeline이 동작하게 함
-            self.play_timeline() # 플레이헤드 이동 시 재생 위치 재개
+        if is_release:
+            self.is_paused = False
+            if self.is_playing:
+                self.is_playing = False # 정지 상태로 만들어서 play_timeline이 새 위치부터 재생하게 함
+                self.play_timeline()
+            else:
+                try:
+                    if pygame.mixer.get_init():
+                        pygame.mixer.music.stop()
+                except Exception:
+                    pass
 
     # --- 믹싱 로직 ---
     def preview_full_mix(self):
@@ -932,7 +948,8 @@ class AudioEditorTab(QWidget):
                         c["file"],
                         c["time"],
                         c["track"],
-                        c["duration"]
+                        c["duration"],
+                        vol_db=c.get("vol", 0.0)
                     )
                 self.timeline_view.blockSignals(False)
                 if hasattr(self.timeline_view, "_ensure_duration_for_clips"):
@@ -1096,7 +1113,8 @@ class AudioEditorTab(QWidget):
                         c["file"],
                         c["time"],
                         c["track"],
-                        c["duration"]
+                        c["duration"],
+                        vol_db=c.get("vol", 0.0)
                     )
                 self.timeline_view.blockSignals(False)
                 if hasattr(self.timeline_view, "_ensure_duration_for_clips"):

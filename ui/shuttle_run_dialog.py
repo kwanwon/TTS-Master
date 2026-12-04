@@ -64,19 +64,34 @@ def trim_audio_silence(seg: AudioSegment, threshold: float = -52.0) -> AudioSegm
         return seg
 
 
-def trim_lap_count_audio(seg: AudioSegment, threshold: float = -42.0) -> AudioSegment:
-    """측정용 누적 숫자('하나!', 'One!' 등) 앞뒤 공백을 짧게 자르고 피크 노멀라이즈해 또렷하게 유지."""
+def _tight_trim_and_normalize(
+    seg: AudioSegment,
+    lead_pad: int = 20,
+    trail_pad: int = 45,
+    threshold: float = -42.0,
+) -> AudioSegment:
+    """앞뒤 무음을 타이트하게 자르고 피크 노멀라이즈(-0.8 dB headroom)로 또렷하게 유지."""
     try:
         lead = detect_leading_silence(seg, silence_threshold=threshold)
         trail = detect_leading_silence(seg.reverse(), silence_threshold=threshold)
-        safe_lead = max(0, lead - 20)
-        safe_trail = max(0, trail - 45)
+        safe_lead = max(0, lead - lead_pad)
+        safe_trail = max(0, trail - trail_pad)
         end_idx = max(safe_lead + 80, len(seg) - safe_trail)
         trimmed = seg[safe_lead:end_idx]
         base = trimmed if len(trimmed) >= 80 else seg
         return normalize(base, headroom=0.8)
     except Exception:
         return seg
+
+
+def trim_lap_count_audio(seg: AudioSegment, threshold: float = -42.0) -> AudioSegment:
+    """측정용 누적 숫자('하나!', 'One!' 등) 타이트 트림 + 피크 노멀라이즈."""
+    return _tight_trim_and_normalize(seg, lead_pad=20, trail_pad=45, threshold=threshold)
+
+
+def trim_stage_cue_audio(seg: AudioSegment, threshold: float = -44.0) -> AudioSegment:
+    """셔틀런 단계/레벨 안내('일단계!', 'Level 1!' 등) 무음 축소 + 피크 노멀라이즈."""
+    return _tight_trim_and_normalize(seg, lead_pad=25, trail_pad=120, threshold=threshold)
 
 
 def make_shuttle_filename(level: str, distance: float, target_stages: int) -> str:
@@ -428,6 +443,13 @@ class ShuttleRunWorker(QThread):
                 cue_text_map = {s: f"{s}!" for s in range(1, target_stages + 1)}
                 tts_cue_text_map = {s: f"{ShuttleRunEngine._number_to_ko_sino(s)}!" for s in range(1, target_stages + 1)}
                 cue_rate = "+35%"
+            elif cue_style == "stage_level":
+                cue_text_map = {s: f"{s}단계, 레벨 {s}!" for s in range(1, target_stages + 1)}
+                tts_cue_text_map = {
+                    s: f"{ShuttleRunEngine._number_to_ko_sino(s)}단계, 레벨 {ShuttleRunEngine._number_to_ko_sino(s)}!"
+                    for s in range(1, target_stages + 1)
+                }
+                cue_rate = "+20%"
             else:  # stage (표준 단계) - 한단계 오독 방지를 위해 명시적 한자어("일단계!", "이단계!") 합성
                 cue_text_map = {s: f"{s}단계!" for s in range(1, target_stages + 1)}
                 tts_cue_text_map = {s: f"{ShuttleRunEngine._number_to_ko_sino(s)}단계!" for s in range(1, target_stages + 1)}
@@ -444,7 +466,7 @@ class ShuttleRunWorker(QThread):
                     tts_text = tts_cue_text_map[st]
                     self.progress.emit(pct, f"{st}단계 음성 구령 생성 중 ({text})...")
 
-                    safe_cue_name = f"v2_{cue_voice}_{cue_style}_{st}_{abs(hash(tts_text))}.wav"
+                    safe_cue_name = f"v3_{cue_voice}_{cue_style}_{st}_{abs(hash(tts_text))}.wav"
                     cached_cue_path = os.path.join(cue_cache_dir, safe_cue_name)
                     v_path = os.path.join("projects", "temp_tts", f"shuttle_stage_{st}_{uuid.uuid4().hex[:6]}.wav")
 
@@ -462,7 +484,7 @@ class ShuttleRunWorker(QThread):
                                     await comm.save(tmp_stage_mp3)
                                     if os.path.exists(tmp_stage_mp3) and os.path.getsize(tmp_stage_mp3) > 100:
                                         raw_seg = AudioSegment.from_file(tmp_stage_mp3)
-                                        trimmed_seg = trim_audio_silence(raw_seg)
+                                        trimmed_seg = trim_stage_cue_audio(raw_seg)
                                         trimmed_seg.export(p, format="wav")
                                         if os.path.exists(tmp_stage_mp3):
                                             os.remove(tmp_stage_mp3)
@@ -483,7 +505,7 @@ class ShuttleRunWorker(QThread):
                                 say_voice = "Yuna" if "ko" in cue_voice else "Samantha"
                                 res = subprocess.run(["say", "-v", say_voice, "-o", tmp_aiff, tts_text], check=False, timeout=5)
                                 if res.returncode == 0 and os.path.exists(tmp_aiff):
-                                    seg = trim_audio_silence(AudioSegment.from_file(tmp_aiff))
+                                    seg = trim_stage_cue_audio(AudioSegment.from_file(tmp_aiff))
                                     seg.export(v_path, format="wav")
                                     if os.path.exists(tmp_aiff):
                                         os.remove(tmp_aiff)
@@ -774,16 +796,17 @@ class ShuttleRunWorker(QThread):
                     duck_segments.append((int(cd_time * 1000), int((cd_time + cd_duration) * 1000)))
 
             # C. 1단계 시작 멘트 (1단계 / 1단) ➔ 바로 1단계 첫 비프음으로 연결!
+            stage_vol_db = round(voice_vol_db + max(2.5, lap_count_boost_db if lap_count_enabled else 2.5), 2)
             if use_voice and 1 in voice_files and s1.get("cue_time_sec") is not None:
                 c_time = s1["cue_time_sec"]
                 c_dur = s1["cue_duration_sec"]
                 timeline_clips.append({
-                    "text": f"[1단계 멘트] {voice_texts[1]}",
+                    "text": f"[★ 1단계] {voice_texts[1]}",
                     "file": voice_files[1],
                     "time": c_time,
                     "duration": c_dur,
                     "track": voice_track,
-                    "vol": voice_vol_db
+                    "vol": stage_vol_db
                 })
                 if duck_mode in ("voice_only", "all") and auto_ducking:
                     duck_segments.append((int(c_time * 1000), int((c_time + c_dur) * 1000)))
@@ -799,12 +822,12 @@ class ShuttleRunWorker(QThread):
                         c_time = stage_info["cue_time_sec"]
                         c_dur = stage_info["cue_duration_sec"]
                         timeline_clips.append({
-                            "text": f"[{st}단계 멘트] {voice_texts[st]}",
+                            "text": f"[★ {st}단계] {voice_texts[st]}",
                             "file": voice_files[st],
                             "time": c_time,
                             "duration": c_dur,
                             "track": voice_track,
-                            "vol": voice_vol_db
+                            "vol": stage_vol_db
                         })
                         if duck_mode in ("voice_only", "all") and auto_ducking:
                             duck_segments.append((int(c_time * 1000), int((c_time + c_dur) * 1000)))
@@ -858,7 +881,7 @@ class ShuttleRunWorker(QThread):
                         last_lap_dur = lap_dur
                         lap_time = round(b_time + sig_dur + 0.05, 2)
                         timeline_clips.append({
-                            "text": f"[누적 {cumulative_lap}회] {lap_texts[cumulative_lap]}",
+                            "text": f"[{st}단계·{cumulative_lap}회] {lap_texts[cumulative_lap]}",
                             "file": lap_files[cumulative_lap],
                             "time": lap_time,
                             "duration": lap_dur,
@@ -1281,6 +1304,7 @@ class ShuttleRunDialog(QDialog):
         h_cue_style.addWidget(QLabel("  🥋 구령 스타일:"))
         self.combo_cue_style = NoScrollComboBox()
         self.combo_cue_style.addItem("📢 한국어 표준 단계 ('1단계!', '2단계!' - 시작 단어 제외)", "stage")
+        self.combo_cue_style.addItem("📢 한국어 단계+레벨 ('1단계, 레벨 1!', '2단계, 레벨 2!')", "stage_level")
         self.combo_cue_style.addItem("🥋 한국어 초간결 단 ('1단!', '2단!', '3단!') - 5m 단거리 추천", "dan")
         self.combo_cue_style.addItem("🔢 한국어 초미니멀 숫자 ('1!', '2!', '3!') - 0.25초 순간 구령", "num")
         self.combo_cue_style.addItem("🇺🇸 영어 레벨 ('Level 1!', 'Level 2!' - 미국 본토 발음)", "en_level")
@@ -1557,25 +1581,35 @@ class ShuttleRunDialog(QDialog):
         ko_voice = "ko-KR-SunHiNeural" if is_female else "ko-KR-InJoonNeural"
 
         if style == "en_level":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_level_{'female' if is_female else 'male'}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_level_v3_{'female' if is_female else 'male'}.wav")
             if not os.path.exists(file_path):
                 self._quick_tts_export("Level 1!", en_voice, file_path, rate="+20%")
         elif style == "en_num":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_ennum_{'female' if is_female else 'male'}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_ennum_v3_{'female' if is_female else 'male'}.wav")
             if not os.path.exists(file_path):
                 self._quick_tts_export("One!", en_voice, file_path, rate="+25%")
+        elif style == "stage_level":
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_stglvl_v3_{ko_voice}.wav")
+            if not os.path.exists(file_path):
+                self._quick_tts_export("일단계, 레벨 일!", ko_voice, file_path, rate="+20%")
         elif style == "dan":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_dan_v2_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_dan_v3_{ko_voice}.wav")
             if not os.path.exists(file_path):
                 self._quick_tts_export("일단!", ko_voice, file_path, rate="+35%")
         elif style == "num":
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_num_v2_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_num_v3_{ko_voice}.wav")
             if not os.path.exists(file_path):
                 self._quick_tts_export("일!", ko_voice, file_path, rate="+35%")
         else:  # stage
-            file_path = os.path.join("projects", "temp_tts", f"preview_cue_stage_v2_{ko_voice}.wav")
+            file_path = os.path.join("projects", "temp_tts", f"preview_cue_stage_v3_{ko_voice}.wav")
             if not os.path.exists(file_path):
                 self._quick_tts_export("일단계!", ko_voice, file_path, rate="+20%")
+
+        if os.path.exists(file_path):
+            try:
+                trim_stage_cue_audio(AudioSegment.from_file(file_path)).export(file_path, format="wav")
+            except Exception:
+                pass
 
         if os.path.exists(file_path):
             try:

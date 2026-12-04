@@ -45,14 +45,18 @@ class AudioClipItem(QGraphicsRectItem):
         self.y_pos = self.track_idx * TRACK_HEIGHT + RULER_HEIGHT + 5
         self.setPos(x_pos, self.y_pos)
 
-        # 클립 색상 결정: 단일 트랙에 배치되어도 BGM/구령/신호음이 직관적으로 구분되도록 함
+        # 클립 색상 결정: BGM / 단계·레벨 / 누적 숫자 / 신호음이 타임라인에서 한눈에 구분되도록 함
         txt = self.text.lower()
         if self.track_idx == 0 or "[bgm" in txt or "bgm" in txt:
             clip_color = "#3498db"  # Blue (BGM)
-        elif any(k in self.text for k in ["멘트", "단계", "출발", "카운트다운", "구령"]) or any(k in txt for k in ["voice", "tts"]):
-            clip_color = "#9b59b6"  # Purple (Voice/Cue)
+        elif ("[★" in self.text or "단계 멘트" in self.text or "단계]" in self.text) and "신호음" not in self.text:
+            clip_color = "#10b981"  # Emerald Green (Stage/Level Marker)
+        elif ("누적" in self.text or "회]" in self.text) and "신호음" not in self.text:
+            clip_color = "#8b5cf6"  # Vivid Purple (Lap Counter)
         elif any(k in self.text for k in ["신호음", "비프", "휘슬", "신호"]) or any(k in txt for k in ["beep", "whistle", "drum"]):
             clip_color = "#e67e22"  # Orange (Signal/Beep)
+        elif any(k in self.text for k in ["멘트", "단계", "출발", "카운트다운", "구령"]) or any(k in txt for k in ["voice", "tts"]):
+            clip_color = "#9b59b6"  # Purple (Voice/Cue)
         else:
             colors = ["#3498db", "#e67e22", "#9b59b6"]
             clip_color = colors[self.track_idx % len(colors)]
