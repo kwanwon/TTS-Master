@@ -9,10 +9,10 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel, QLineEdit,
     QGroupBox, QTableWidget, QTableWidgetItem, QHeaderView, QComboBox,
     QFileDialog, QMessageBox, QProgressBar, QApplication, QSlider, QTextEdit,
-    QSizePolicy, QSplitter, QListWidgetItem, QDialog
+    QSizePolicy, QSplitter, QListWidgetItem, QDialog, QCheckBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer
-from ui.daw_timeline import DAWTimeline, AssetListWidget
+from ui.daw_timeline import DAWTimeline, AssetListWidget, NUM_TRACKS, TRACK_NAMES
 from utils.effects_generator import ensure_default_effects
 from ui.shuttle_run_dialog import ShuttleRunDialog
 from ui.sparring_dialog import SparringDialog
@@ -33,7 +33,7 @@ class AudioProcessorThread(QThread):
             if self.mode in ("mix", "preview"):
                 timeline_data = self.params['timeline']
                 output_file = self.params['output']
-                track_vols = self.params.get('track_vols', [1.0, 1.0, 1.0])
+                track_vols = self.params.get('track_vols', [1.0] * NUM_TRACKS)
                 
                 self.progress.emit(10)
                 timeline_data.sort(key=lambda x: x['time'])
@@ -50,7 +50,8 @@ class AudioProcessorThread(QThread):
                     if not os.path.exists(item['file']): continue
                     overlay_audio = AudioSegment.from_file(item['file'])
                     
-                    t_vol = track_vols[item['track']]
+                    t_idx = item.get('track', 0)
+                    t_vol = track_vols[t_idx] if 0 <= t_idx < len(track_vols) else 1.0
                     if t_vol <= 0.01:
                         continue # 볼륨 0인 경우 패스
                         
@@ -74,6 +75,12 @@ class AudioProcessorThread(QThread):
                     self.progress.emit(prog)
                 
                 self.progress.emit(95)
+                try:
+                    from pydub.effects import normalize
+                    if bgm.max_dBFS >= -0.2:
+                        bgm = normalize(bgm, headroom=0.5)
+                except Exception:
+                    pass
                 base, ext = os.path.splitext(output_file)
                 export_fmt = ext.lstrip('.').lower()
                 if export_fmt not in ('wav', 'mp3', 'ogg', 'm4a', 'flac'):
@@ -131,7 +138,10 @@ class AudioEditorTab(QWidget):
         self.bgm_length = 0
         self.current_time = 0.0
         self.is_playing = False
+        self.is_paused = False
         self._was_playing = False
+        self._is_scrubbing_timeline = False
+        self._timeline_was_playing = False
         self.processor = None
         self.auto_mix_path = os.path.join(os.getcwd(), "projects", "temp_tts", "auto_mix.wav")
         self.is_auto_mixing = False
@@ -220,7 +230,9 @@ class AudioEditorTab(QWidget):
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(0, 1000)
         self.slider.sliderPressed.connect(self.on_slider_pressed)
+        self.slider.sliderMoved.connect(self.on_slider_moved)
         self.slider.sliderReleased.connect(self.on_slider_released)
+        self.slider.actionTriggered.connect(self.on_slider_action)
         
         self.btn_play = QPushButton("▶️ 재생")
         self.btn_pause = QPushButton("⏸️ 일시정지")
@@ -242,35 +254,46 @@ class AudioEditorTab(QWidget):
         
         top_layout.addLayout(player_layout)
 
-        # 트랙 볼륨 & 줌 컨트롤 패널
+        # 트랙 볼륨 & 잠금 & 줌 컨트롤 패널
         ctrl_layout = QHBoxLayout()
         ctrl_layout.setContentsMargins(0, 5, 0, 5)
         self.track_vol_sliders = []
-        for i in range(3):
+        vol_labels = ["T1 BGM", "T2 신호음", "T3 단계·안내", "T4 누적숫자", "T5 보조"]
+        for i in range(NUM_TRACKS):
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, 100)
             slider.setValue(100)
-            slider.setFixedWidth(80)
+            slider.setFixedWidth(58)
             slider.sliderReleased.connect(self.trigger_auto_mix)
             self.track_vol_sliders.append(slider)
-            ctrl_layout.addWidget(QLabel(f"트랙 {i+1} 볼륨:"))
+            lbl_txt = vol_labels[i] if i < len(vol_labels) else f"T{i+1}"
+            ctrl_layout.addWidget(QLabel(f"{lbl_txt}:"))
             ctrl_layout.addWidget(slider)
-            
+
         ctrl_layout.addStretch()
-        
+
+        self.cb_lock_clips = QCheckBox("🔒 클립 잠금 (클릭=재생위치 이동)")
+        self.cb_lock_clips.setToolTip(
+            "켜짐: 타임라인 어디를 클릭해도 클립이 밀리지 않고 재생 위치만 이동합니다.\n"
+            "꺼짐: 클립을 좌우로 드래그해 미세 편집할 수 있습니다."
+        )
+        ctrl_layout.addWidget(self.cb_lock_clips)
+
         self.zoom_slider = QSlider(Qt.Orientation.Horizontal)
         self.zoom_slider.setRange(20, 200) # 20 ~ 200 pps
         self.zoom_slider.setValue(100)
-        self.zoom_slider.setFixedWidth(120)
+        self.zoom_slider.setFixedWidth(110)
         self.zoom_slider.valueChanged.connect(self.on_zoom_changed)
         ctrl_layout.addWidget(QLabel("🔍 타임라인 줌:"))
         ctrl_layout.addWidget(self.zoom_slider)
-        
+
         top_layout.addLayout(ctrl_layout)
-        
-        # 타임라인 그래픽 뷰
+
+        # 타임라인 그래픽 뷰 (5트랙)
         self.timeline_view = DAWTimeline()
-        self.timeline_view.setMaximumHeight(200) # 3 트랙에 맞춰 높이 제한
+        self.timeline_view.setMinimumHeight(245)
+        self.timeline_view.setMaximumHeight(300)
+        self.cb_lock_clips.toggled.connect(self.timeline_view.set_clips_locked)
         self.timeline_view.itemDropped.connect(self.on_item_dropped_on_timeline)
         self.timeline_view.clipSplitRequested.connect(self.on_clip_split)
         self.timeline_view.clipFadeRequested.connect(self.on_clip_fade)
@@ -345,7 +368,7 @@ class AudioEditorTab(QWidget):
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(top_widget)
         splitter.addWidget(bottom_widget)
-        splitter.setSizes([400, 200]) # 초기 비율
+        splitter.setSizes([460, 180]) # 5트랙 타임라인에 맞춰 초기 비율 조정
         
         main_layout.addWidget(splitter, stretch=1)
         
@@ -452,6 +475,8 @@ class AudioEditorTab(QWidget):
                         pass
                 audio = AudioSegment.from_file(self.auto_mix_path)
                 self.bgm_length = len(audio) / 1000.0
+                if self.bgm_length > 0:
+                    self.current_time = max(0.0, min(self.current_time, self.bgm_length))
                 self.bgm_lbl.setText("✅ 실시간 재생 준비 완료")
                 self.update_ui_time()
             except Exception as e:
@@ -570,7 +595,41 @@ class AudioEditorTab(QWidget):
             self._was_playing = True
         else:
             self._was_playing = False
-            
+
+    def on_slider_moved(self, val):
+        if self.bgm_length <= 0:
+            return
+        self.current_time = (val / 1000.0) * self.bgm_length
+        self.time_lbl.setText(f"{self.format_time(self.current_time)} / {self.format_time(self.bgm_length)}")
+        self.timeline_view.set_playhead_time(self.current_time)
+
+    def on_slider_action(self, action):
+        if action in (
+            QSlider.SliderAction.SliderPageStepAdd,
+            QSlider.SliderAction.SliderPageStepSub,
+        ) and not self.slider.isSliderDown():
+            QTimer.singleShot(0, self._seek_to_slider_position)
+
+    def _seek_to_slider_position(self):
+        if self.bgm_length <= 0:
+            return
+        was_playing = self.is_playing
+        val = self.slider.value()
+        self.current_time = (val / 1000.0) * self.bgm_length
+        self.is_paused = False
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+        except Exception:
+            pass
+        if hasattr(self, "timer") and self.timer.isActive():
+            self.timer.stop()
+        self.update_ui_time()
+        self.timeline_view.set_playhead_time(self.current_time)
+        if was_playing:
+            self.is_playing = False
+            self.play_timeline()
+
     def on_slider_released(self):
         val = self.slider.value()
         self.current_time = (val / 1000.0) * self.bgm_length
@@ -770,19 +829,36 @@ class AudioEditorTab(QWidget):
         self.timeline_view.add_clip(c["text"] + " (복사본)", c["file_path"], time_sec, track_idx, c["duration_sec"])
 
     def on_playhead_seek(self, time_sec, is_release):
+        if self.bgm_length > 0:
+            time_sec = max(0.0, min(time_sec, self.bgm_length))
+        else:
+            time_sec = max(0.0, time_sec)
+
+        if not is_release:
+            if not self._is_scrubbing_timeline:
+                self._is_scrubbing_timeline = True
+                self._timeline_was_playing = self.is_playing
+                if self.is_playing:
+                    self.pause_timeline()
+            self.current_time = time_sec
+            self.update_ui_time()
+            return
+
+        was_playing = self._timeline_was_playing or self.is_playing
+        self._is_scrubbing_timeline = False
+        self._timeline_was_playing = False
         self.current_time = time_sec
+        self.is_paused = False
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.music.stop()
+        except Exception:
+            pass
         self.update_ui_time()
-        if is_release:
-            self.is_paused = False
-            if self.is_playing:
-                self.is_playing = False # 정지 상태로 만들어서 play_timeline이 새 위치부터 재생하게 함
-                self.play_timeline()
-            else:
-                try:
-                    if pygame.mixer.get_init():
-                        pygame.mixer.music.stop()
-                except Exception:
-                    pass
+        self.timeline_view.set_playhead_time(self.current_time)
+        if was_playing:
+            self.is_playing = False
+            self.play_timeline()
 
     # --- 믹싱 로직 ---
     def preview_full_mix(self):
@@ -866,6 +942,13 @@ class AudioEditorTab(QWidget):
         elif status == "preview_success":
             try:
                 self._release_mixer_file()
+                old_path = self.auto_mix_path
+                self.auto_mix_path = msg
+                if old_path and old_path != self.auto_mix_path and os.path.exists(old_path):
+                    try:
+                        os.remove(old_path)
+                    except Exception:
+                        pass
                 pygame.mixer.music.load(msg)
                 pygame.mixer.music.play()
                 self.is_playing = True
@@ -962,8 +1045,15 @@ class AudioEditorTab(QWidget):
                 self.update_ui_time()
 
                 self._apply_wizard_master_audio(res.get("master_audio_path", ""))
-                
-                layout_info = "트랙 1: 배경음악(BGM) | 트랙 2: 훈련 트랙 (신호음+구령 순차 정렬)" if res.get("track_layout") == "single" else "트랙 1: 배경음악(BGM) | 트랙 2: 신호음 | 트랙 3: 음성 구령"
+                self.cb_lock_clips.setChecked(True)
+
+                t_layout = res.get("track_layout", "multi")
+                if t_layout == "single":
+                    layout_info = "트랙 1: 배경음악(BGM) | 트랙 2: 훈련 트랙 (신호음+구령 순차 정렬)"
+                elif t_layout == "split":
+                    layout_info = "트랙 1: 배경음악(BGM) | 트랙 2: 신호음 | 트랙 3: 음성 구령"
+                else:
+                    layout_info = "트랙 1: BGM | 트랙 2: 신호음 | 트랙 3: 단계·안내 | 트랙 4: 누적 숫자 | 트랙 5: 보조 트랙"
                 QMessageBox.information(
                     self, "로드 완료",
                     f"🎉 {int(res['distance'])}m {res['target_stages']}단계 셔틀런 트랙이 타임라인에 완벽히 로드되었습니다!\n"

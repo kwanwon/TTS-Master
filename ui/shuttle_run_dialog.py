@@ -141,7 +141,7 @@ class ShuttleRunWorker(QThread):
             voice_speaker = self.config.get("voice_speaker", "선히 (한국어 여성, 추천)")
             auto_ducking = self.config.get("auto_ducking", True)
             countdown_enabled = self.config.get("countdown_enabled", True)
-            track_layout = self.config.get("track_layout", "single")
+            track_layout = self.config.get("track_layout", "multi")
 
             # 볼륨 커스텀 설정 읽기 (선형 % -> dB 변환)
             bgm_vol_pct = self.config.get("bgm_vol_pct", 70)
@@ -153,15 +153,16 @@ class ShuttleRunWorker(QThread):
             sig_vol_db = vol_pct_to_db(sig_vol_pct)
             voice_vol_db = vol_pct_to_db(voice_vol_pct)
 
-            # 트랙 할당 (single: 트랙 2에 멘트+신호음 순차 정렬, split: 트랙 2=신호음, 트랙 3=멘트)
+            # 트랙 할당 (multi: 5트랙 분리 [1:BGM, 2:신호음, 3:단계·안내, 4:누적숫자, 5:보조])
             if track_layout == "single":
-                sig_track = 1
-                voice_track = 1
-                cd_track = 1
-            else:
+                sig_track, voice_track, cd_track, lap_track = 1, 1, 1, 1
+            elif track_layout == "split":
+                sig_track, voice_track, cd_track, lap_track = 1, 2, 2, 2
+            else:  # "multi"
                 sig_track = 1
                 voice_track = 2
-                cd_track = 2
+                cd_track = 1 if self.config.get("countdown_style") == "beep" else 2
+                lap_track = 3
 
             # 1. 신호음 및 카운트다운/벨 에셋 로드
             signal_file_map = {
@@ -475,6 +476,8 @@ class ShuttleRunWorker(QThread):
                         shutil.copy(cached_cue_path, v_path)
                         generated = True
                     else:
+                        if st > 1:
+                            _time.sleep(0.12)
                         cue_backoff = [0.4, 0.8, 1.5, 2.5]
                         for attempt in range(5):
                             try:
@@ -801,7 +804,7 @@ class ShuttleRunWorker(QThread):
                 c_time = s1["cue_time_sec"]
                 c_dur = s1["cue_duration_sec"]
                 timeline_clips.append({
-                    "text": f"[★ 1단계] {voice_texts[1]}",
+                    "text": f"★1단계 {voice_texts[1]}",
                     "file": voice_files[1],
                     "time": c_time,
                     "duration": c_dur,
@@ -822,7 +825,7 @@ class ShuttleRunWorker(QThread):
                         c_time = stage_info["cue_time_sec"]
                         c_dur = stage_info["cue_duration_sec"]
                         timeline_clips.append({
-                            "text": f"[★ {st}단계] {voice_texts[st]}",
+                            "text": f"★{st}단계 {voice_texts[st]}",
                             "file": voice_files[st],
                             "time": c_time,
                             "duration": c_dur,
@@ -881,11 +884,11 @@ class ShuttleRunWorker(QThread):
                         last_lap_dur = lap_dur
                         lap_time = round(b_time + sig_dur + 0.05, 2)
                         timeline_clips.append({
-                            "text": f"[{st}단계·{cumulative_lap}회] {lap_texts[cumulative_lap]}",
+                            "text": f"#{cumulative_lap} {lap_texts[cumulative_lap]} ({st}단계)",
                             "file": lap_files[cumulative_lap],
                             "time": lap_time,
                             "duration": lap_dur,
-                            "track": voice_track,
+                            "track": lap_track,
                             "vol": round(voice_vol_db + lap_count_boost_db, 2),
                         })
                         if auto_ducking and duck_mode in ("voice_only", "all"):
@@ -957,7 +960,7 @@ class ShuttleRunWorker(QThread):
 
             # 7. 즉시 합성된 단일 오디오 파일 생성 (Direct Mix)
             self.progress.emit(90, "최종 셔틀런 오디오 합성 중...")
-            master_canvas = AudioSegment.silent(duration=total_duration_ms)
+            master_canvas = AudioSegment.silent(duration=total_duration_ms, frame_rate=44100)
             
             for item in timeline_clips:
                 if not os.path.exists(item["file"]):
@@ -969,9 +972,9 @@ class ShuttleRunWorker(QThread):
                 ins_ms = int(item["time"] * 1000)
                 master_canvas = master_canvas.overlay(seg, position=ins_ms)
 
-            # 마스터링
+            # 마스터링 (클리핑 방지 여유 헤드룸 확보)
             try:
-                master_canvas = normalize(master_canvas)
+                master_canvas = normalize(master_canvas, headroom=0.5)
             except Exception:
                 pass
 
@@ -1357,8 +1360,9 @@ class ShuttleRunDialog(QDialog):
         h_track = QHBoxLayout()
         h_track.addWidget(QLabel("🎛️ 타임라인 트랙 배치:"))
         self.combo_track_layout = NoScrollComboBox()
-        self.combo_track_layout.addItem("단일 훈련 트랙 (트랙 2에 신호음+멘트 한 줄 순차 배치 - 시각적 혼동 방지 [추천])", "single")
-        self.combo_track_layout.addItem("트랙 분리 (트랙 2: 신호음 / 트랙 3: 멘트 - 개별 볼륨 조정)", "split")
+        self.combo_track_layout.addItem("🎛️ 5트랙 자동 분리 (1:BGM / 2:신호음 / 3:단계·안내 / 4:누적숫자 / 5:보조) [추천]", "multi")
+        self.combo_track_layout.addItem("3트랙 분리 (트랙 2: 신호음 / 트랙 3: 음성 전체)", "split")
+        self.combo_track_layout.addItem("단일 훈련 트랙 (트랙 2에 신호음+음성 한 줄 배치)", "single")
         h_track.addWidget(self.combo_track_layout, stretch=1)
         opt_layout.addLayout(h_track)
 
@@ -1758,7 +1762,13 @@ class ShuttleRunDialog(QDialog):
                 )
             
             # 사용자에게 로드 및 저장 옵션 제공
-            layout_desc = "단일 훈련 트랙 (트랙 2에 신호음+구령 순차 정렬)" if self.combo_track_layout.currentData() == "single" else "트랙 분리 (트랙 2: 신호음, 트랙 3: 구령)"
+            t_layout_val = self.combo_track_layout.currentData()
+            if t_layout_val == "single":
+                layout_desc = "단일 훈련 트랙 (트랙 2에 신호음+구령 순차 정렬)"
+            elif t_layout_val == "split":
+                layout_desc = "3트랙 분리 (트랙 2: 신호음, 트랙 3: 음성 전체)"
+            else:
+                layout_desc = "5트랙 자동 분리 (1:BGM / 2:신호음 / 3:단계·안내 / 4:누적숫자 / 5:보조)"
             lap_txt = (
                 f"- 누적 왕복 횟수: 총 {result_data.get('total_laps', 0)}회 ({'영어 One, Two...' if result_data.get('lap_count_style') == 'en' else '한국어 숫자'})\n"
                 if result_data.get("lap_count_enabled")

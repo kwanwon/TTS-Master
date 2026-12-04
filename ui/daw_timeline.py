@@ -5,19 +5,27 @@ from PyQt6.QtWidgets import (
     QGraphicsItem, QMenu, QListWidget, QListWidgetItem
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QMimeData
-from PyQt6.QtGui import QColor, QPen, QBrush, QDrag, QPainter
+from PyQt6.QtGui import QColor, QPen, QBrush, QDrag, QPainter, QFont
 
 BASE_PPS = 100      # 기본 pixels per second
 TRACK_HEIGHT = 40
 RULER_HEIGHT = 30
-NUM_TRACKS = 3
+NUM_TRACKS = 5
+TRACK_COLORS = ["#1a2738", "#2b2218", "#162b24", "#231b33", "#1c2331"]
+TRACK_NAMES = [
+    "트랙 1 (BGM)",
+    "트랙 2 (신호음)",
+    "트랙 3 (단계·안내)",
+    "트랙 4 (누적 숫자)",
+    "트랙 5 (보조 트랙)",
+]
 DEFAULT_MIN_DURATION = 600       # 기본 최소 10분 확보
 BUFFER_AFTER_LAST_CLIP = 180     # 클립 끝 뒤 항상 3분(180초) 여유 공간 자동 확보
 TOTAL_DURATION = DEFAULT_MIN_DURATION  # 하위 호환용 기본값
 
 
 class AudioClipItem(QGraphicsRectItem):
-    def __init__(self, text, file_path, duration_sec, track_idx, time_sec, pps, vol_db=0.0, parent=None):
+    def __init__(self, text, file_path, duration_sec, track_idx, time_sec, pps, vol_db=0.0, locked=False, parent=None):
         super().__init__(parent)
         self.file_path = file_path
         self.text = text
@@ -27,62 +35,98 @@ class AudioClipItem(QGraphicsRectItem):
         self.pps = pps
         self.vol_db = vol_db
         self.y_pos = 0
+        self._is_internal_update = False
 
-        self.setFlags(
+        flags = (
             QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
-            QGraphicsItem.GraphicsItemFlag.ItemIsMovable |
-            QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
+            QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges |
+            QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape
         )
+        if not locked:
+            flags |= QGraphicsItem.GraphicsItemFlag.ItemIsMovable
+        self.setFlags(flags)
         self.setAcceptHoverEvents(True)
         self._update_geometry()
 
+    def set_locked(self, locked: bool):
+        self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, not locked)
+
     def _update_geometry(self):
-        width_px = max(self.duration_sec * self.pps, 20)
-        height_px = TRACK_HEIGHT - 10
-        self.setRect(0, 0, width_px, height_px)
+        self._is_internal_update = True
+        try:
+            width_px = max(self.duration_sec * self.pps, 20)
+            height_px = TRACK_HEIGHT - 10
+            self.setRect(0, 0, width_px, height_px)
 
-        x_pos = self.time_sec * self.pps
-        self.y_pos = self.track_idx * TRACK_HEIGHT + RULER_HEIGHT + 5
-        self.setPos(x_pos, self.y_pos)
+            x_pos = self.time_sec * self.pps
+            self.y_pos = self.track_idx * TRACK_HEIGHT + RULER_HEIGHT + 5
+            self.setPos(x_pos, self.y_pos)
 
-        # 클립 색상 결정: BGM / 단계·레벨 / 누적 숫자 / 신호음이 타임라인에서 한눈에 구분되도록 함
-        txt = self.text.lower()
-        if self.track_idx == 0 or "[bgm" in txt or "bgm" in txt:
-            clip_color = "#3498db"  # Blue (BGM)
-        elif ("[★" in self.text or "단계 멘트" in self.text or "단계]" in self.text) and "신호음" not in self.text:
-            clip_color = "#10b981"  # Emerald Green (Stage/Level Marker)
-        elif ("누적" in self.text or "회]" in self.text) and "신호음" not in self.text:
-            clip_color = "#8b5cf6"  # Vivid Purple (Lap Counter)
-        elif any(k in self.text for k in ["신호음", "비프", "휘슬", "신호"]) or any(k in txt for k in ["beep", "whistle", "drum"]):
-            clip_color = "#e67e22"  # Orange (Signal/Beep)
-        elif any(k in self.text for k in ["멘트", "단계", "출발", "카운트다운", "구령"]) or any(k in txt for k in ["voice", "tts"]):
-            clip_color = "#9b59b6"  # Purple (Voice/Cue)
-        else:
-            colors = ["#3498db", "#e67e22", "#9b59b6"]
-            clip_color = colors[self.track_idx % len(colors)]
+            # 클립 색상 결정: BGM / 단계·레벨 / 누적 숫자 / 안내 멘트 / 신호음 순으로 정확히 구분
+            txt = self.text.lower()
+            if self.track_idx == 0 or "[bgm" in txt or "bgm" in txt:
+                clip_color = "#3498db"  # Blue (BGM)
+            elif ("★" in self.text or "단계 멘트" in self.text or "단계]" in self.text) and "신호음" not in self.text:
+                clip_color = "#10b981"  # Emerald Green (Stage/Level Marker)
+            elif (self.text.startswith("#") or "누적" in self.text or "회]" in self.text) and "신호음" not in self.text:
+                clip_color = "#8b5cf6"  # Vivid Purple (Lap Counter)
+            elif (
+                any(k in self.text for k in ("[출발 준비]", "[훈련 종료]", "멘트", "구령"))
+                or ("[카운트다운]" in self.text and "비프" not in self.text)
+            ):
+                clip_color = "#0ea5e9"  # Cyan/Teal (Voice Guide)
+            elif any(k in self.text for k in ("신호음", "비프", "휘슬", "신호")) or any(k in txt for k in ("beep", "whistle", "drum")):
+                clip_color = "#e67e22"  # Orange (Signal/Beep)
+            else:
+                colors = ["#3498db", "#e67e22", "#10b981", "#8b5cf6", "#64748b"]
+                clip_color = colors[self.track_idx % len(colors)]
 
-        self.setBrush(QBrush(QColor(clip_color)))
-        self.setPen(QPen(QColor("#1a252f"), 1))
+            self.setBrush(QBrush(QColor(clip_color)))
+            self.setPen(QPen(QColor("#1a252f"), 1))
 
-        for child in self.childItems():
-            child.setParentItem(None)
+            scene = self.scene()
+            for child in list(self.childItems()):
+                child.setParentItem(None)
+                if scene is not None:
+                    scene.removeItem(child)
 
-        # 클립 폭에 맞춘 가독성 라벨 렌더링 (비프음 등 좁은 블록에서 텍스트 겹침 방지)
-        if width_px < 35:
-            display_txt = self.text[:4]
-            self.label = QGraphicsTextItem(display_txt, self)
-            self.label.setDefaultTextColor(Qt.GlobalColor.white)
-            self.label.setPos(1, 2)
-            # 좁은 블록은 하단 시간 라벨 생략하여 텍스트 겹침 방지
-        else:
-            display_txt = self.text[:14] + "..." if len(self.text) > 14 else self.text
-            self.label = QGraphicsTextItem(display_txt, self)
-            self.label.setDefaultTextColor(Qt.GlobalColor.white)
-            self.label.setPos(3, 2)
+            if hasattr(self, "time_label"):
+                del self.time_label
 
-            self.time_label = QGraphicsTextItem(f"{self.time_sec:.1f}s", self)
-            self.time_label.setDefaultTextColor(QColor("#ecf0f1"))
-            self.time_label.setPos(3, 20)
+            # 클립 폭에 맞춘 가독성 라벨 렌더링 (클립 영역 내로 클리핑되어 텍스트 넘침 방지)
+            if width_px < 35:
+                if self.text.startswith("#"):
+                    display_txt = self.text.split()[0]
+                elif self.text.startswith("★"):
+                    display_txt = self.text.split()[0][:4]
+                else:
+                    display_txt = self.text[:4]
+                self.label = QGraphicsTextItem(display_txt, self)
+                f = self.label.font()
+                f.setPointSize(7)
+                self.label.setFont(f)
+                self.label.setDefaultTextColor(Qt.GlobalColor.white)
+                self.label.setPos(1, 2)
+            else:
+                max_chars = max(6, int((width_px - 8) / 7))
+                display_txt = self.text[:max_chars] + "…" if len(self.text) > max_chars else self.text
+                self.label = QGraphicsTextItem(display_txt, self)
+                f = self.label.font()
+                f.setPointSize(8)
+                self.label.setFont(f)
+                self.label.setDefaultTextColor(Qt.GlobalColor.white)
+                self.label.setPos(3, 1)
+
+                self.time_label = QGraphicsTextItem(f"{self.time_sec:.1f}s", self)
+                tf = self.time_label.font()
+                tf.setPointSize(7)
+                self.time_label.setFont(tf)
+                self.time_label.setDefaultTextColor(QColor("#ecf0f1"))
+                self.time_label.setPos(3, 16)
+
+            self.setToolTip(f"{self.text}\n시작: {self.time_sec:.2f}s | 길이: {self.duration_sec:.2f}s")
+        finally:
+            self._is_internal_update = False
 
     def rescale(self, new_pps):
         self.pps = new_pps
@@ -90,6 +134,8 @@ class AudioClipItem(QGraphicsRectItem):
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
+            if self._is_internal_update:
+                return super().itemChange(change, value)
             new_pos = value
             new_pos.setY(self.y_pos)
             if new_pos.x() < 0:
@@ -97,8 +143,11 @@ class AudioClipItem(QGraphicsRectItem):
             self.time_sec = new_pos.x() / self.pps
             if hasattr(self, 'time_label'):
                 self.time_label.setPlainText(f"{self.time_sec:.1f}s")
+            self.setToolTip(f"{self.text}\n시작: {self.time_sec:.2f}s | 길이: {self.duration_sec:.2f}s")
             return new_pos
         elif change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
+            if self._is_internal_update:
+                return super().itemChange(change, value)
             if self.scene() and self.scene().views():
                 self.scene().views()[0].timelineChanged.emit()
         return super().itemChange(change, value)
@@ -129,6 +178,7 @@ class DAWTimeline(QGraphicsView):
         self.playhead_time = -1.0
         self.total_duration_sec = DEFAULT_MIN_DURATION
         self._is_scrubbing = False
+        self._clips_locked = False
         self._bg_items = []
         self._playhead_line = None
 
@@ -136,12 +186,18 @@ class DAWTimeline(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOn)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setDragMode(QGraphicsView.DragMode.NoDrag)
 
         self._rebuild_background()
         self._build_playhead()
         self.timelineChanged.connect(self._ensure_duration_for_clips)
+
+    def set_clips_locked(self, locked: bool):
+        self._clips_locked = bool(locked)
+        for item in self._scene.items():
+            if isinstance(item, AudioClipItem):
+                item.set_locked(self._clips_locked)
 
     # ── 배경 및 눈금자 (탄력적 동적 확장 및 적응형 최적화 렌더링) ─────────────────
     def _clear_bg(self):
@@ -209,20 +265,33 @@ class DAWTimeline(QGraphicsView):
                                            QPen(QColor("#5d6d7e"), 1))
             self._bg_items.append(line)
 
-        track_colors = ["#1a2738", "#1c2b1e", "#1e1a2e"]
-        track_names = ["트랙 1 (BGM)", "트랙 2 (훈련 트랙)", "트랙 3 (보조 트랙)"]
         for t in range(NUM_TRACKS):
             y = t * TRACK_HEIGHT + RULER_HEIGHT
+            bg_hex = TRACK_COLORS[t % len(TRACK_COLORS)]
             rect = self._scene.addRect(0, y, total_w, TRACK_HEIGHT,
                                        QPen(QColor("#34495e")),
-                                       QBrush(QColor(track_colors[t])))
+                                       QBrush(QColor(bg_hex)))
             rect.setZValue(-1)
             self._bg_items.append(rect)
 
-            lbl = self._scene.addText(track_names[t])
-            lbl.setDefaultTextColor(QColor("#ecf0f1"))
-            lbl.setPos(4, y + 5)
-            lbl.setZValue(5)
+            t_name = TRACK_NAMES[t] if t < len(TRACK_NAMES) else f"트랙 {t + 1}"
+            lbl = self._scene.addText(t_name)
+            lf = QFont(lbl.font())
+            lf.setPointSize(8)
+            lf.setBold(True)
+            lbl.setFont(lf)
+            lbl.setDefaultTextColor(QColor("#f8fafc"))
+            br = lbl.boundingRect()
+            pill = self._scene.addRect(
+                2, y + 2, br.width() + 6, br.height(),
+                QPen(QColor("#475569"), 1),
+                QBrush(QColor(15, 23, 42, 185))
+            )
+            pill.setZValue(10)
+            self._bg_items.append(pill)
+
+            lbl.setPos(5, y + 2)
+            lbl.setZValue(11)
             self._bg_items.append(lbl)
 
     # ── 플레이헤드 ──────────────────────────────────────────
@@ -292,7 +361,10 @@ class DAWTimeline(QGraphicsView):
             super().dropEvent(event)
 
     def add_clip(self, text, file_path, time_sec, track_idx, duration_sec, vol_db=0.0):
-        item = AudioClipItem(text, file_path, duration_sec, track_idx, time_sec, self.pps, vol_db=vol_db)
+        item = AudioClipItem(
+            text, file_path, duration_sec, track_idx, time_sec, self.pps,
+            vol_db=vol_db, locked=self._clips_locked
+        )
         self._scene.addItem(item)
         self._ensure_duration_for_clips()
         self.timelineChanged.emit()
@@ -334,20 +406,32 @@ class DAWTimeline(QGraphicsView):
 
     # ── 마우스로 플레이헤드 이동 ────────────────────────────
     def mousePressEvent(self, event):
-        item = self.itemAt(event.pos())
-        if isinstance(item, AudioClipItem):
-            super().mousePressEvent(event)
-            return
-        if item and item.parentItem() and isinstance(item.parentItem(), AudioClipItem):
-            super().mousePressEvent(event)
-            return
+        pos = self.mapToScene(event.pos())
         if event.button() == Qt.MouseButton.LeftButton:
-            pos = self.mapToScene(event.pos())
+            # 1) 눈금자 영역 클릭 또는 클립 잠금 상태에서는 어디를 클릭해도 플레이헤드만 이동
+            if pos.y() <= RULER_HEIGHT or self._clips_locked:
+                time_sec = max(0.0, pos.x() / self.pps)
+                self._is_scrubbing = True
+                self.playhead_time = time_sec
+                self.set_playhead_time(time_sec)
+                self.playheadSeek.emit(time_sec, False)
+                event.accept()
+                return
+
+            # 2) 잠금 해제 상태: 클립 위 클릭이면 클립 선택/이동 허용
+            item = self.itemAt(event.pos())
+            if isinstance(item, AudioClipItem) or (item and isinstance(item.parentItem(), AudioClipItem)):
+                super().mousePressEvent(event)
+                return
+
+            # 3) 빈 공간 클릭 시 플레이헤드 이동
             time_sec = max(0.0, pos.x() / self.pps)
             self._is_scrubbing = True
             self.playhead_time = time_sec
             self.set_playhead_time(time_sec)
             self.playheadSeek.emit(time_sec, False)
+            event.accept()
+            return
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
