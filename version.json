@@ -1,6 +1,6 @@
 {
-  "version": "1.9.35",
+  "version": "1.9.36",
   "release_date": "2026-12-07",
   "app_name": "AIMaster_TTS",
-  "description": "AI 마스터 자동 스케줄 상단 상태 배너 높이 고정 및 레이아웃 비율 보정"
+  "description": "준비운동 마법사 다크모드 글씨 가독성(종목 선택 라디오·요약·편집 버튼) 및 테마 대비 개선"
 }

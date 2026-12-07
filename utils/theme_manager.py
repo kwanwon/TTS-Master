@@ -107,6 +107,20 @@ def get_dark_stylesheet() -> str:
         QMainWindow {
             background-color: #1a1d20;
         }
+        QLabel, QRadioButton, QCheckBox {
+            background-color: transparent;
+        }
+        QRadioButton::indicator {
+            width: 15px;
+            height: 15px;
+            border-radius: 8px;
+            border: 1.5px solid #94a3b8;
+            background-color: #1e293b;
+        }
+        QRadioButton::indicator:checked {
+            border: 4px solid #3b82f6;
+            background-color: #ffffff;
+        }
 
         /* ── QComboBox (고대비 다크 스타일: 흰 글씨 + 차콜 배경 + 명확한 테두리) ── */
         QComboBox {
@@ -285,6 +299,9 @@ def get_light_stylesheet() -> str:
         }
         QMainWindow {
             background-color: #f1f5f9;
+        }
+        QLabel, QRadioButton, QCheckBox {
+            background-color: transparent;
         }
 
         /* ── QComboBox (고대비 라이트 스타일: 짙은 텍스트 + 순백 배경 + 명확한 테두리) ── */

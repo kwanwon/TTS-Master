@@ -64,6 +64,16 @@ from utils.effects_generator import ensure_default_effects
 from utils.hangul_composer import bind_hangul_composer, compose_hangul_jamo
 
 
+def _is_dark_theme() -> bool:
+    try:
+        app = QApplication.instance()
+        if app is not None:
+            return app.styleHints().colorScheme() == Qt.ColorScheme.Dark
+    except Exception:
+        pass
+    return False
+
+
 def vol_pct_to_db(pct: int) -> float:
     if pct <= 0:
         return -60.0
@@ -833,7 +843,9 @@ class MovementEditDialog(QDialog):
         layout.addWidget(grp_en)
 
         self.lbl_edit_status = QLabel("수정 후 [적용]을 누르면 표와 자동저장 설정에 바로 반영됩니다.")
-        self.lbl_edit_status.setStyleSheet("color: #475569; font-size: 12px;")
+        self.lbl_edit_status.setStyleSheet(
+            f"color: {'#cbd5e1' if _is_dark_theme() else '#475569'}; font-size: 12px;"
+        )
         layout.addWidget(self.lbl_edit_status)
 
         # ── 확인 / 취소 버튼 ──
@@ -981,22 +993,28 @@ class WarmupDialog(QDialog):
     def init_ui(self):
         main_layout = QVBoxLayout(self)
         main_layout.setSpacing(8)
+        dark = _is_dark_theme()
 
         # ── 상단 바: 종목 구분 + 저장된 패턴 관리 ──
         top_frame = QFrame()
         top_frame.setStyleSheet(
-            "QFrame { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }"
+            "QFrame { background-color: #2b3138; border: 1px solid #495057; border-radius: 8px; }"
+            if dark
+            else "QFrame { background-color: #f8fafc; border: 1px solid #cbd5e1; border-radius: 8px; }"
         )
         top_layout = QHBoxLayout(top_frame)
         top_layout.setContentsMargins(10, 8, 10, 8)
 
+        lbl_sport_color = "#f8fafc" if dark else "#0f172a"
         lbl_sport = QLabel("<b>종목 선택:</b>")
-        lbl_sport.setStyleSheet("border: none; color: #0f172a;")
+        lbl_sport.setStyleSheet(f"background-color: transparent; border: none; color: {lbl_sport_color};")
         self.rb_sport_hapkido = QRadioButton("🥋 합기도용")
         self.rb_sport_jumprope = QRadioButton("🪢 음악줄넘기용")
         self.rb_sport_hapkido.setChecked(True)
         for rb in (self.rb_sport_hapkido, self.rb_sport_jumprope):
-            rb.setStyleSheet("font-weight: bold; font-size: 13px; color: #0f172a; border: none;")
+            rb.setStyleSheet(
+                f"background-color: transparent; font-weight: bold; font-size: 13px; color: {lbl_sport_color}; border: none;"
+            )
 
         self.sport_group = QButtonGroup(self)
         self.sport_group.addButton(self.rb_sport_hapkido, 0)
@@ -1009,7 +1027,7 @@ class WarmupDialog(QDialog):
         top_layout.addSpacing(16)
 
         lbl_pat = QLabel("<b>📂 내 패턴:</b>")
-        lbl_pat.setStyleSheet("border: none; color: #0f172a;")
+        lbl_pat.setStyleSheet(f"background-color: transparent; border: none; color: {lbl_sport_color};")
         self.combo_patterns = QComboBox()
         self.combo_patterns.setMinimumWidth(190)
         self.combo_patterns.currentIndexChanged.connect(self._on_pattern_selected)
@@ -1074,7 +1092,9 @@ class WarmupDialog(QDialog):
         l_course.addLayout(row_pre)
 
         self.lbl_preset_desc = QLabel("")
-        self.lbl_preset_desc.setStyleSheet("color: #475569; font-size: 12px;")
+        self.lbl_preset_desc.setStyleSheet(
+            f"color: {'#cbd5e1' if dark else '#475569'}; font-size: 12px;"
+        )
         l_course.addWidget(self.lbl_preset_desc)
         content_layout.addWidget(grp_course)
 
@@ -1121,8 +1141,11 @@ class WarmupDialog(QDialog):
 
         self.lbl_lang_sample = QLabel("")
         self.lbl_lang_sample.setStyleSheet(
-            "background-color: #f0f9ff; color: #0369a1; border: 1px solid #bae6fd; "
+            "background-color: #172554; color: #bae6fd; border: 1px solid #1d4ed8; "
             "border-radius: 5px; padding: 5px 8px; font-size: 12px;"
+            if dark
+            else "background-color: #f0f9ff; color: #0369a1; border: 1px solid #bae6fd; "
+                 "border-radius: 5px; padding: 5px 8px; font-size: 12px;"
         )
         l_lang.addWidget(self.lbl_lang_sample)
 
@@ -1250,7 +1273,9 @@ class WarmupDialog(QDialog):
         self.combo_cond_recovery.currentIndexChanged.connect(self._on_cond_recovery_changed)
         row_cond_rec.addWidget(self.combo_cond_recovery)
         lbl_cond_hint = QLabel("(몸풀기·스트레칭 제외, 2.기초체력 동작 뒤에만 자연스럽게 숨돌릴 시간 확보)")
-        lbl_cond_hint.setStyleSheet("color: #475569; font-size: 12px;")
+        lbl_cond_hint.setStyleSheet(
+            f"color: {'#cbd5e1' if dark else '#475569'}; font-size: 12px;"
+        )
         row_cond_rec.addWidget(lbl_cond_hint, 1)
         l_opt.addLayout(row_cond_rec)
 
@@ -1265,7 +1290,9 @@ class WarmupDialog(QDialog):
         btn_clr_bgm.clicked.connect(self.clear_bgm)
 
         self.lbl_bgm = QLabel("배경음악: 미지정 (음성·효과음만 출력)")
-        self.lbl_bgm.setStyleSheet("color: #475569; font-size: 12px;")
+        self.lbl_bgm.setStyleSheet(
+            f"color: {'#cbd5e1' if dark else '#475569'}; font-size: 12px;"
+        )
 
         self.chk_ducking = QCheckBox("멘트 시 음악 자동 줄임")
         self.chk_ducking.setChecked(True)
@@ -1475,9 +1502,13 @@ class WarmupDialog(QDialog):
 
         info_row = QHBoxLayout()
         self.lbl_summary = QLabel("선택 동작 0개 | 예상 약 0분 0초")
-        self.lbl_summary.setStyleSheet("font-weight: bold; color: #0f172a;")
+        self.lbl_summary.setStyleSheet(
+            f"font-weight: bold; color: {'#f8fafc' if dark else '#0f172a'};"
+        )
         self.lbl_status = QLabel("원하는 코스와 영어 난이도를 고른 뒤 아래 버튼을 누르세요.")
-        self.lbl_status.setStyleSheet("color: #2563eb; font-weight: bold;")
+        self.lbl_status.setStyleSheet(
+            f"color: {'#60a5fa' if dark else '#2563eb'}; font-weight: bold;"
+        )
         self.btn_bottom_stop_preview = QPushButton("⏹ 미리듣기 정지")
         self.btn_bottom_stop_preview.setStyleSheet(
             "background-color: #dc2626; color: white; font-weight: bold; padding: 4px 10px; border-radius: 5px;"
@@ -2070,7 +2101,9 @@ class WarmupDialog(QDialog):
                 btn_edit = QPushButton("✏️ 수정")
                 btn_edit.setToolTip("이 동작의 한글/영어 명칭·지시어 및 AI 영어 맞추기 편집")
                 btn_edit.setStyleSheet(
-                    "padding: 3px 8px; border-radius: 4px; background-color: #f1f5f9; border: 1px solid #cbd5e1;"
+                    "padding: 3px 8px; border-radius: 4px; background-color: #334155; color: #f8fafc; border: 1px solid #64748b;"
+                    if _is_dark_theme()
+                    else "padding: 3px 8px; border-radius: 4px; background-color: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1;"
                 )
                 btn_edit.clicked.connect(lambda _, r=row_idx: self.edit_movement_at_row(r))
 
