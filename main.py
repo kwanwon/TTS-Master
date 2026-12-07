@@ -385,6 +385,57 @@ def global_exception_handler(exctype, value, tb):
 
 sys.excepthook = global_exception_handler
 
+_MACOS_APP_NAP_TOKEN = None
+
+
+def _disable_macos_app_nap():
+    """Prevent macOS App Nap from throttling scheduler QTimers when backgrounded."""
+    global _MACOS_APP_NAP_TOKEN
+    if sys.platform != "darwin" or _MACOS_APP_NAP_TOKEN is not None:
+        return
+    try:
+        import ctypes
+        import ctypes.util
+
+        objc_path = ctypes.util.find_library("objc")
+        if not objc_path:
+            return
+        objc = ctypes.cdll.LoadLibrary(objc_path)
+        ctypes.cdll.LoadLibrary("/System/Library/Frameworks/Foundation.framework/Foundation")
+
+        objc.objc_getClass.restype = ctypes.c_void_p
+        objc.objc_getClass.argtypes = [ctypes.c_char_p]
+        objc.sel_registerName.restype = ctypes.c_void_p
+        objc.sel_registerName.argtypes = [ctypes.c_char_p]
+
+        # Bind explicit signatures for arm64 ABI safety on Apple Silicon
+        msg_void = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)(("objc_msgSend", objc))
+        msg_str = ctypes.CFUNCTYPE(ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p)(
+            ("objc_msgSend", objc)
+        )
+        msg_act = ctypes.CFUNCTYPE(
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p
+        )(("objc_msgSend", objc))
+
+        ns_process_info = objc.objc_getClass(b"NSProcessInfo")
+        ns_string = objc.objc_getClass(b"NSString")
+        sel_process_info = objc.sel_registerName(b"processInfo")
+        sel_utf8 = objc.sel_registerName(b"stringWithUTF8String:")
+        sel_begin = objc.sel_registerName(b"beginActivityWithOptions:reason:")
+        sel_retain = objc.sel_registerName(b"retain")
+
+        pinfo = msg_void(ns_process_info, sel_process_info)
+        reason = msg_str(ns_string, sel_utf8, b"AIMaster TTS Scheduler Real-Time Audio")
+        # NSActivityUserInitiated (0x00FFFFFF) | NSActivityLatencyCritical (0xFF00000000)
+        opts = 0x00FFFFFF | 0xFF00000000
+        token = msg_act(pinfo, sel_begin, opts, reason)
+        if token:
+            msg_void(token, sel_retain)
+            _MACOS_APP_NAP_TOKEN = token
+    except Exception as e:
+        print(f"[Init] App Nap disable skipped: {e}")
+
+
 def main():
     # 0. PyInstaller 서브프로세스 재실행 방지 (가장 중요)
     multiprocessing.freeze_support()
@@ -393,6 +444,8 @@ def main():
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     
     app = QApplication(sys.argv)
+    if sys.platform == "darwin":
+        _disable_macos_app_nap()
     app.aboutToQuit.connect(cleanup_lock)
     
     # 앱 전체 아이콘 설정 (사자 엠블럼) 및 macOS 데스크톱 .app 번들 아이콘 자동 복구

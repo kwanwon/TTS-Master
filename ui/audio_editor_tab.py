@@ -147,8 +147,12 @@ class AudioEditorTab(QWidget):
         self.is_auto_mixing = False
         self.auto_mix_pending = False
         
-        pygame.mixer.init()
-        self.preview_channel = pygame.mixer.Channel(1)
+        if not pygame.mixer.get_init():
+            pygame.mixer.init()
+        if pygame.mixer.get_num_channels() < 12:
+            pygame.mixer.set_num_channels(12)
+        pygame.mixer.set_reserved(6)
+        self.preview_channel = pygame.mixer.Channel(6)
         
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.update_slider)

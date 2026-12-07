@@ -4,89 +4,201 @@ import pygame
 import re
 import uuid
 import tempfile
+import traceback
+from datetime import datetime
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget, QListWidgetItem,
     QTabWidget, QTabBar, QGroupBox, QLabel, QSlider, QTableWidget, QTableWidgetItem, QCheckBox,
     QComboBox, QHeaderView, QMenu, QInputDialog, QMessageBox, QFileDialog, QTimeEdit,
-    QSplitter, QApplication
+    QSplitter, QApplication, QDialog, QPlainTextEdit
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QTime, QUrl, QMimeData
 from PyQt6.QtGui import QAction, QKeySequence, QColor, QDropEvent, QDragEnterEvent, QDragMoveEvent, QBrush, QDrag, QFont
 
+SCHEDULER_LOG_PATH = os.path.join("projects", "scheduler.log")
+
+
+def _log_scheduler(msg: str):
+    """Append timestamped scheduler event/error message to projects/scheduler.log."""
+    try:
+        os.makedirs("projects", exist_ok=True)
+        if os.path.exists(SCHEDULER_LOG_PATH) and os.path.getsize(SCHEDULER_LOG_PATH) > 2 * 1024 * 1024:
+            with open(SCHEDULER_LOG_PATH, "r", encoding="utf-8", errors="ignore") as rf:
+                tail = rf.readlines()[-1000:]
+            with open(SCHEDULER_LOG_PATH, "w", encoding="utf-8") as wf:
+                wf.write("... (이전 로그 자동 정리됨) ...\n")
+                wf.writelines(tail)
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        line = f"[{ts}] {msg}\n"
+        with open(SCHEDULER_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception:
+        pass
+
+
+def ensure_scheduler_mixer():
+    """Ensure pygame.mixer is initialized with >=12 channels and 0..5 reserved for sessions."""
+    if not pygame.mixer.get_init():
+        pygame.mixer.init()
+    if pygame.mixer.get_num_channels() < 12:
+        pygame.mixer.set_num_channels(12)
+    pygame.mixer.set_reserved(6)
+
+
 class PlaybackThread(QThread):
-    item_playing = pyqtSignal(int)
-    playback_finished = pyqtSignal()
-    
-    def __init__(self, items, start_index=0, repeat=False, channel_id=0, parent=None):
+    item_playing = pyqtSignal(int, int)       # (run_id, index)
+    item_skipped = pyqtSignal(int, int, str)  # (run_id, index, reason)
+    playback_error = pyqtSignal(int, str)     # (run_id, error_msg)
+    playback_finished = pyqtSignal(int)       # (run_id)
+
+    def __init__(
+        self,
+        items,
+        start_index=0,
+        repeat=False,
+        channel_id=0,
+        run_id=0,
+        session_name="",
+        initial_volume=1.0,
+        parent=None,
+    ):
         super().__init__(parent)
-        self.items = items # List of dicts: {'path': path, 'delay': delay}
+        self.items = items  # List of dicts: {'path': path, 'delay': delay}
         self.start_index = start_index
         self.repeat = repeat
         self.channel_id = channel_id
+        self.run_id = run_id
+        self.session_name = session_name or f"수련{channel_id + 1}"
+        self.initial_volume = max(0.0, min(1.0, float(initial_volume)))
         self._is_paused = False
         self._is_stopped = False
-        
+
+    def is_paused(self) -> bool:
+        return self._is_paused
+
+    def _decode_sound(self, path: str):
+        """Load audio as pygame Sound; fallback to pydub WAV decode if SDL_mixer cannot load it."""
+        tmp_wav = None
+        try:
+            sound = pygame.mixer.Sound(path)
+            if sound.get_length() > 0.0:
+                return sound, None, None
+        except Exception as pg_err:
+            last_err = pg_err
+        else:
+            last_err = ValueError("오디오 길이가 0초입니다")
+
+        try:
+            from pydub import AudioSegment
+            seg = AudioSegment.from_file(path)
+            if len(seg) <= 0:
+                return None, None, "빈 오디오 파일(0ms)"
+            tmp_wav = os.path.join(tempfile.gettempdir(), f"sched_play_{uuid.uuid4().hex[:8]}.wav")
+            seg.export(tmp_wav, format="wav")
+            sound = pygame.mixer.Sound(tmp_wav)
+            return sound, tmp_wav, None
+        except Exception as decode_err:
+            if tmp_wav and os.path.exists(tmp_wav):
+                try:
+                    os.remove(tmp_wav)
+                except Exception:
+                    pass
+            return None, None, f"{last_err} / pydub: {decode_err}"
+
     def run(self):
         try:
-            pygame.mixer.set_num_channels(8) # Ensure enough channels
+            ensure_scheduler_mixer()
             channel = pygame.mixer.Channel(self.channel_id)
-            
+            channel.set_volume(self.initial_volume)
+
             while not self._is_stopped:
                 for i in range(self.start_index, len(self.items)):
                     if self._is_stopped:
                         break
-                        
+
                     item = self.items[i]
-                    path = item['path']
-                    delay = item['delay']
-                    
-                    if not os.path.exists(path):
+                    path = item.get('path', '')
+                    delay = float(item.get('delay', 0.0) or 0.0)
+
+                    if not path or not os.path.exists(path):
+                        _log_scheduler(f"[{self.session_name}] 파일 없음 건너뜀 (#{i + 1}): {path}")
+                        self.item_skipped.emit(self.run_id, i, "파일 없음")
                         continue
-                        
-                    self.item_playing.emit(i)
-                    
-                    # Play audio via specific channel (fallback to pydub WAV decode if SDL_mixer cannot load format)
-                    tmp_wav = None
-                    try:
-                        sound = pygame.mixer.Sound(path)
-                    except Exception:
-                        try:
-                            from pydub import AudioSegment
-                            seg = AudioSegment.from_file(path)
-                            tmp_wav = os.path.join(tempfile.gettempdir(), f"sched_play_{uuid.uuid4().hex[:8]}.wav")
-                            seg.export(tmp_wav, format="wav")
-                            sound = pygame.mixer.Sound(tmp_wav)
-                        except Exception as decode_err:
-                            print(f"[SchedulerTab] 오디오 재생 불가 ({path}): {decode_err}")
-                            continue
+
+                    self.item_playing.emit(self.run_id, i)
+
+                    sound, tmp_wav, decode_err = self._decode_sound(path)
+                    if sound is None:
+                        _log_scheduler(f"[{self.session_name}] 오디오 디코딩 실패 (#{i + 1}): {path} | {decode_err}")
+                        self.item_skipped.emit(self.run_id, i, f"디코딩 실패: {decode_err}")
+                        continue
 
                     try:
+                        if not pygame.mixer.get_init():
+                            ensure_scheduler_mixer()
+                        channel = pygame.mixer.Channel(self.channel_id)
+                        channel.set_volume(self.initial_volume)
                         channel.play(sound)
-                        
-                        # Wait for audio to finish, handling pause and stop
+
+                        # Recover SDL audio stream if device changed / driver halted while no other session plays
+                        if not channel.get_busy() and sound.get_length() >= 0.3 and not self._is_stopped:
+                            _log_scheduler(
+                                f"[{self.session_name}] SDL 채널 재생 시작 실패 — 오디오 복구 시도 ({os.path.basename(path)})"
+                            )
+                            other_busy = any(
+                                pygame.mixer.Channel(cid).get_busy()
+                                for cid in range(6)
+                                if cid != self.channel_id
+                            )
+                            if not other_busy:
+                                try:
+                                    pygame.mixer.quit()
+                                except Exception:
+                                    pass
+                                ensure_scheduler_mixer()
+                                reload_target = tmp_wav if (tmp_wav and os.path.exists(tmp_wav)) else path
+                                try:
+                                    sound = pygame.mixer.Sound(reload_target)
+                                except Exception:
+                                    pass
+                                channel = pygame.mixer.Channel(self.channel_id)
+                                channel.set_volume(self.initial_volume)
+                                channel.play(sound)
+
+                            if not channel.get_busy() and not self._is_stopped:
+                                err_msg = (
+                                    f"[{self.session_name}] 오디오 출력 실패 ({os.path.basename(path)}) "
+                                    f"— 상단 '🔊 오디오 재연결'을 눌러주세요."
+                                )
+                                _log_scheduler(err_msg)
+                                self.playback_error.emit(self.run_id, err_msg)
+
+                        paused_applied = False
                         while channel.get_busy() or self._is_paused:
                             if self._is_stopped:
                                 channel.stop()
                                 break
                             if self._is_paused:
-                                channel.pause()
-                                # Loop until unpaused or stopped
-                                while self._is_paused and not self._is_stopped:
-                                    self.msleep(100)
-                                if not self._is_stopped:
-                                    channel.unpause()
-                            self.msleep(100)
+                                if not paused_applied:
+                                    channel.pause()
+                                    paused_applied = True
+                                self.msleep(50)
+                                continue
+                            if paused_applied:
+                                channel.unpause()
+                                paused_applied = False
+                            self.msleep(50)
                     finally:
                         if tmp_wav and os.path.exists(tmp_wav):
                             try:
                                 os.remove(tmp_wav)
                             except Exception:
                                 pass
-                        
+
                     if self._is_stopped:
                         break
-                        
-                    # Handle delay
+
+                    # Handle delay in 50ms increments so stop/pause remain immediate
                     delay_ms = int(delay * 1000)
                     waited = 0
                     while waited < delay_ms:
@@ -94,20 +206,23 @@ class PlaybackThread(QThread):
                             break
                         if self._is_paused:
                             while self._is_paused and not self._is_stopped:
-                                self.msleep(100)
-                        self.msleep(100)
-                        waited += 100
-                        
+                                self.msleep(50)
+                            continue
+                        self.msleep(50)
+                        waited += 50
+
                 if not self.repeat or self._is_stopped:
                     break
-                self.start_index = 0 # If repeating, start from beginning
-                
+                self.start_index = 0  # If repeating, start from beginning
+        except Exception as exc:
+            _log_scheduler(f"[{self.session_name}] 재생 스레드 예외: {exc}\n{traceback.format_exc()}")
+            self.playback_error.emit(self.run_id, f"[{self.session_name}] 재생 오류: {exc}")
         finally:
-            self.playback_finished.emit()
-            
+            self.playback_finished.emit(self.run_id)
+
     def pause(self):
         self._is_paused = not self._is_paused
-        
+
     def stop(self):
         self._is_stopped = True
         self._is_paused = False
@@ -350,26 +465,42 @@ class AudioPlaylistWidget(QListWidget):
         super().dropEvent(event)
         self.total_time_changed.emit()
 
+    def _build_playlist_item(self, path, delay=0.0):
+        name = os.path.basename(path)
+        exists = bool(path and os.path.exists(path))
+        if exists:
+            item = QListWidgetItem(f"{name} (딜레이: {delay}초)")
+            item.setToolTip(path)
+        else:
+            item = QListWidgetItem(f"⚠️ [파일 없음] {name} (딜레이: {delay}초)")
+            item.setForeground(QColor("#ff7b72"))
+            item.setBackground(QColor("#3d1a1f"))
+            item.setToolTip(f"⚠️ 파일을 찾을 수 없습니다 (삭제/이동됨):\n{path}")
+        item.setData(Qt.ItemDataRole.UserRole, {'path': path, 'delay': float(delay)})
+        return item
+
     def add_audio_file(self, path, delay=0.0):
         self.insert_audio_file(self.count(), path, delay)
 
     def insert_audio_file(self, row, path, delay=0.0):
-        name = os.path.basename(path)
-        item = QListWidgetItem(f"{name} (딜레이: {delay}초)")
-        item.setData(Qt.ItemDataRole.UserRole, {'path': path, 'delay': float(delay)})
+        item = self._build_playlist_item(path, delay)
         self.insertItem(row, item)
         self.total_time_changed.emit()
-        
+
     def edit_delay(self, item):
         data = item.data(Qt.ItemDataRole.UserRole)
-        if not data: return
+        if not data:
+            return
         current_delay = data['delay']
         delay, ok = QInputDialog.getDouble(self, "딜레이 시간 수정", "대기할 딜레이 시간(초)을 입력하세요:", current_delay, 0.0, 3600.0, 1)
         if ok:
             data['delay'] = delay
             item.setData(Qt.ItemDataRole.UserRole, data)
             name = os.path.basename(data['path'])
-            item.setText(f"{name} (딜레이: {delay}초)")
+            if os.path.exists(data['path']):
+                item.setText(f"{name} (딜레이: {delay}초)")
+            else:
+                item.setText(f"⚠️ [파일 없음] {name} (딜레이: {delay}초)")
             self.total_time_changed.emit()
             
     def keyPressEvent(self, event):
@@ -411,39 +542,55 @@ class AudioPlaylistWidget(QListWidget):
             
         added_items = []
         for i, data in enumerate(self.clipboard):
-            name = os.path.basename(data['path'])
-            item = QListWidgetItem(f"{name} (딜레이: {data['delay']}초)")
-            item.setData(Qt.ItemDataRole.UserRole, dict(data))
+            item = self._build_playlist_item(data['path'], data.get('delay', 0.0))
             self.insertItem(row + i, item)
             added_items.append(item)
-            
+
         self.undo_stack.append(('paste', added_items))
         self.total_time_changed.emit()
-        
+
     def remove_items(self):
         removed = []
-        for item in self.selectedItems():
-            row = self.row(item)
-            data = item.data(Qt.ItemDataRole.UserRole)
-            removed.append((row, data))
-            self.takeItem(row)
+        selected_rows = sorted([self.row(item) for item in self.selectedItems()], reverse=True)
+        for row in selected_rows:
+            item = self.takeItem(row)
+            if item is not None:
+                removed.append((row, item.data(Qt.ItemDataRole.UserRole)))
         if removed:
+            # Store ascending rows so undo re-inserts at exact original positions
+            removed.reverse()
             self.undo_stack.append(('remove', removed))
             self.total_time_changed.emit()
-            
+
+    def remove_missing_items(self) -> int:
+        """Remove all missing-file entries from this playlist with undo support."""
+        removed = []
+        for row in range(self.count() - 1, -1, -1):
+            item = self.item(row)
+            data = item.data(Qt.ItemDataRole.UserRole) if item else None
+            path = data.get('path', '') if data else ''
+            if not path or not os.path.exists(path):
+                self.takeItem(row)
+                removed.append((row, data))
+        if removed:
+            removed.reverse()
+            self.undo_stack.append(('remove', removed))
+            self.total_time_changed.emit()
+        return len(removed)
+
     def undo(self):
         if not self.undo_stack:
             return
         action = self.undo_stack.pop()
         type_ = action[0]
-        
+
         if type_ == 'remove':
-            items = action[1]
+            items = sorted(action[1], key=lambda x: x[0])
             for row, data in items:
-                name = os.path.basename(data['path'])
-                item = QListWidgetItem(f"{name} (딜레이: {data['delay']}초)")
-                item.setData(Qt.ItemDataRole.UserRole, data)
-                self.insertItem(row, item)
+                if not data:
+                    continue
+                item = self._build_playlist_item(data['path'], data.get('delay', 0.0))
+                self.insertItem(min(row, self.count()), item)
         elif type_ == 'paste':
             items = action[1]
             for item in items:
@@ -497,6 +644,9 @@ class AudioPlaylistWidget(QListWidget):
 
         deselect_action = menu.addAction("⬜ 선택 해제 (처음부터 전체 재생)")
         menu.addSeparator()
+        clean_missing_action = menu.addAction("🧹 누락 파일 일괄 삭제")
+        refresh_action = menu.addAction("🔄 파일 상태 새로고침")
+        menu.addSeparator()
         copy_action = menu.addAction("복사 (Ctrl+C)")
         cut_action = menu.addAction("잘라내기 (Ctrl+X)")
         paste_action = menu.addAction("붙여넣기 (Ctrl+V)")
@@ -505,15 +655,31 @@ class AudioPlaylistWidget(QListWidget):
         undo_action = menu.addAction("되돌리기 (Ctrl+Z)")
         menu.addSeparator()
         sel_all_action = menu.addAction("전체 선택")
-        
+
         action = menu.exec(self.mapToGlobal(event.pos()))
-        
+
         if action == edit_action:
             item = self.itemAt(event.pos())
-            if item: self.edit_delay(item)
+            if item:
+                self.edit_delay(item)
         elif action == deselect_action:
             self.clearSelection()
             self.setCurrentItem(None)
+        elif action == clean_missing_action:
+            cnt = self.remove_missing_items()
+            if self.scheduler_tab:
+                if cnt > 0:
+                    self.scheduler_tab._set_status_banner(
+                        f"🧹 [{self.session_name}] 누락 파일 {cnt}개 정리 완료 (Ctrl+Z 복구 가능)",
+                        "ok",
+                    )
+                else:
+                    self.scheduler_tab._set_status_banner(
+                        f"✅ [{self.session_name}] 누락된 파일이 없습니다",
+                        "info",
+                    )
+        elif action == refresh_action:
+            self.total_time_changed.emit()
         elif action == copy_action: self.copy_items()
         elif action == cut_action: self.cut_items()
         elif action == paste_action: self.paste_items()
@@ -525,122 +691,193 @@ class AudioPlaylistWidget(QListWidget):
 class SchedulerTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
-        
+
+        ensure_scheduler_mixer()
+
         self.play_threads = {}
         self.sessions = ["수련1", "수련2", "수련3", "수련4", "수련5", "수련6"]
-        self.playlists = {} # Maps session name to AudioPlaylistWidget
-        self.repeat_vars = {} # Maps session name to QCheckBox
-        self.time_labels = {} # Maps session name to QLabel
-        
-        # Scheduling timer
+        self.playlists = {}       # Maps session name to AudioPlaylistWidget
+        self.repeat_vars = {}     # Maps session name to QCheckBox
+        self.time_labels = {}     # Maps session name to QLabel
+        self.volume_sliders = {}  # Maps session name to QSlider
+        self.pause_buttons = {}   # Maps session name to QPushButton
+        self._duration_cache = {} # (path, mtime, size) -> length_sec
+
+        # Concurrency & schedule guards
+        self.active_run_ids = {}         # session -> current run_id
+        self._run_counter = 0
+        self._active_schedule_rows = {}  # session -> row index that auto-started it (or None for manual)
+        self._triggered_starts = {}      # (row, "YYYY-MM-DD HH:MM") -> True
+        self._triggered_stops = {}       # (row, "YYYY-MM-DD HH:MM") -> True
+        self._is_loading_state = False
+
+        # Debounced immediate auto-save timer
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(300)
+        self._autosave_timer.timeout.connect(self.save_state)
+
+        # Scheduling timer (500ms polling + minute-level window to avoid missing :00s)
         self.schedule_timer = QTimer(self)
         self.schedule_timer.timeout.connect(self.check_schedule)
-        self.schedule_timer.start(1000)
-        
+        self.schedule_timer.start(500)
+
         # 재생 실시간 이퀄라이저 애니메이션 타이머 (0.25초 주기)
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(250)
         self.anim_timer.timeout.connect(self._on_anim_tick)
         self.anim_frame = 0
-        self.active_playing = {} # session -> (item_index, base_text)
+        self.active_playing = {}  # session -> (item_index, base_text)
         self.anim_timer.start()
-        
+
         self.init_ui()
         self.load_state()
-        
+
+    def _schedule_autosave(self):
+        if self._is_loading_state:
+            return
+        self._autosave_timer.start()
+
+    def _set_status_banner(self, text: str, level: str = "info"):
+        if not hasattr(self, "lbl_status_banner"):
+            return
+        styles = {
+            "info": "padding: 4px 10px; border-radius: 5px; font-weight: bold; color: #8b949e; background-color: #21262d;",
+            "ok": "padding: 4px 10px; border-radius: 5px; font-weight: bold; color: #3fb950; background-color: #12261e; border: 1px solid #238636;",
+            "warn": "padding: 4px 10px; border-radius: 5px; font-weight: bold; color: #ff7b72; background-color: #3d1a1f; border: 1px solid #f85149;",
+        }
+        self.lbl_status_banner.setStyleSheet(styles.get(level, styles["info"]))
+        self.lbl_status_banner.setText(text)
+
     def init_ui(self):
         main_layout = QVBoxLayout(self)
-        
-        # Top Panel: Save / Load state
+
+        # Top Panel: Save / Load / Reconnect / Logs / Live Status Banner
         top_layout = QHBoxLayout()
         btn_save_state = QPushButton("💾 현재 스케줄 파일로 저장 (.json)")
         btn_load_state = QPushButton("📂 스케줄 파일 불러오기 (.json)")
+        btn_reconnect_audio = QPushButton("🔊 오디오 재연결")
+        btn_view_log = QPushButton("📄 로그 보기")
         btn_save_state.clicked.connect(self.save_to_file)
         btn_load_state.clicked.connect(self.load_from_file)
+        btn_reconnect_audio.clicked.connect(self.on_reconnect_audio)
+        btn_view_log.clicked.connect(self.on_open_log)
+
+        self.lbl_status_banner = QLabel("✅ 자동 스케줄러 대기 중")
+        self._set_status_banner("✅ 자동 스케줄러 대기 중", "info")
+
         top_layout.addWidget(btn_save_state)
         top_layout.addWidget(btn_load_state)
-        top_layout.addStretch()
+        top_layout.addWidget(btn_reconnect_audio)
+        top_layout.addWidget(btn_view_log)
+        top_layout.addWidget(self.lbl_status_banner, 1)
         main_layout.addLayout(top_layout)
-        
+
         # Splitter for Tabs (Left) and Schedule Table (Right)
         content_splitter = QSplitter(Qt.Orientation.Horizontal)
-        
+
         # Left Panel: TabWidget for Sessions (3 Tabs, 2 Sessions per Tab)
         left_panel = QWidget()
         left_layout = QVBoxLayout(left_panel)
         left_layout.setContentsMargins(0, 0, 0, 0)
-        
+
         self.tabs = QTabWidget()
         self.tabs.setTabBar(HoverTabBar(self.tabs))
         tab_pairs = [("수련1", "수련2"), ("수련3", "수련4"), ("수련5", "수련6")]
-        
+
         for idx, (s1, s2) in enumerate(tab_pairs):
             tab = QWidget()
             tab_layout = QHBoxLayout(tab)
-            
+
             # Splitter inside tab for two sessions
             tab_splitter = QSplitter(Qt.Orientation.Horizontal)
-            
+
             p1 = self.create_session_panel(s1, idx * 2)
             p2 = self.create_session_panel(s2, idx * 2 + 1)
-            
+
             tab_splitter.addWidget(p1)
             tab_splitter.addWidget(p2)
-            
+
             tab_layout.addWidget(tab_splitter)
             self.tabs.addTab(tab, f"[{s1} & {s2}]")
-            
+
         left_layout.addWidget(self.tabs)
         content_splitter.addWidget(left_panel)
-        
+
         # Right Panel: Schedule Table
         right_panel = QGroupBox("자동 예약 스케줄러 (시간표)")
         right_layout = QVBoxLayout(right_panel)
-        
+
         self.schedule_table = QTableWidget(20, 4)
         self.schedule_table.setHorizontalHeaderLabels(["사용", "시작 시간", "종료 시간", "대상 수련"])
         self.schedule_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        
+
         for row in range(20):
             # Checkbox
             chk = QTableWidgetItem()
             chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
             chk.setCheckState(Qt.CheckState.Unchecked)
             self.schedule_table.setItem(row, 0, chk)
-            
+
             # Start Time
             start_te = QTimeEdit()
             start_te.setDisplayFormat("HH:mm")
-            start_te.setTime(QTime(14 + (row//2), 0 if row%2==0 else 30))
+            start_te.setTime(QTime(14 + (row // 2), 0 if row % 2 == 0 else 30))
+            start_te.timeChanged.connect(lambda _, r=row: self._on_schedule_row_changed(r))
             self.schedule_table.setCellWidget(row, 1, start_te)
-            
+
             # End Time
             end_te = QTimeEdit()
             end_te.setDisplayFormat("HH:mm")
-            end_te.setTime(QTime(14 + (row//2), 50 if row%2==0 else 20)) 
-            if row%2 != 0: end_te.setTime(QTime(14 + (row//2) + 1, 20))
+            end_te.setTime(QTime(14 + (row // 2), 50 if row % 2 == 0 else 20))
+            if row % 2 != 0:
+                end_te.setTime(QTime(14 + (row // 2) + 1, 20))
+            end_te.timeChanged.connect(lambda _, r=row: self._on_schedule_row_changed(r))
             self.schedule_table.setCellWidget(row, 2, end_te)
-            
+
             # Session Combo
             combo = QComboBox()
             combo.addItems(self.sessions)
+            combo.currentIndexChanged.connect(lambda _, r=row: self._on_schedule_row_changed(r))
             self.schedule_table.setCellWidget(row, 3, combo)
-            
+
+            self._validate_schedule_row(row)
+
+        self.schedule_table.itemChanged.connect(lambda item: self._on_schedule_row_changed(item.row()))
+
         right_layout.addWidget(self.schedule_table)
         content_splitter.addWidget(right_panel)
-        
+
         content_splitter.setSizes([800, 300])
         main_layout.addWidget(content_splitter)
-        
+
+    def _validate_schedule_row(self, row: int):
+        if row < 0 or row >= self.schedule_table.rowCount():
+            return
+        start_w = self.schedule_table.cellWidget(row, 1)
+        end_w = self.schedule_table.cellWidget(row, 2)
+        if not start_w or not end_w:
+            return
+        if end_w.time() <= start_w.time():
+            end_w.setStyleSheet("border: 1px solid #f0883e;")
+            end_w.setToolTip("⚠️ 종료 시간이 시작 시간보다 이르거나 같습니다 (수동/타 행 실행 시 자동 종료가 무시됩니다)")
+        else:
+            end_w.setStyleSheet("")
+            end_w.setToolTip("")
+
+    def _on_schedule_row_changed(self, row: int):
+        self._validate_schedule_row(row)
+        self._schedule_autosave()
+
     def create_session_panel(self, session, channel_id):
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        
+
         title = QLabel(f"=== {session} ===")
         title.setStyleSheet("font-weight: bold; font-size: 15px; color: #58a6ff; padding: 4px;")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(title)
-        
+
         # Toolbar (큼직하고 넉넉한 버튼 패딩 적용)
         toolbar = QHBoxLayout()
         btn_add = QPushButton("🎵 파일 추가")
@@ -648,7 +885,7 @@ class SchedulerTab(QWidget):
         btn_pause = QPushButton("⏸")
         btn_stop = QPushButton("⏹ 정지")
         btn_clear = QPushButton("🗑 전체 삭제")
-        
+
         for btn in (btn_add, btn_play, btn_pause, btn_stop, btn_clear):
             btn.setStyleSheet("""
                 QPushButton {
@@ -659,132 +896,300 @@ class SchedulerTab(QWidget):
                     border-radius: 6px;
                 }
             """)
-        
+
+        self.pause_buttons[session] = btn_pause
+
         toolbar.addWidget(btn_add)
         toolbar.addWidget(btn_play)
         toolbar.addWidget(btn_pause)
         toolbar.addWidget(btn_stop)
         toolbar.addWidget(btn_clear)
         layout.addLayout(toolbar)
-        
+
         # Playlist (수련 명칭 및 상위 탭 참조 전달)
         playlist = AudioPlaylistWidget(session, scheduler_tab=self)
         self.playlists[session] = playlist
         layout.addWidget(playlist)
-        
+
         # Status & Volume
         status_layout = QHBoxLayout()
         time_lbl = QLabel("예상 소요: 00분 00초")
-        time_lbl.setStyleSheet("font-weight: bold; color: blue;")
+        time_lbl.setStyleSheet("font-weight: bold; color: #58a6ff;")
         self.time_labels[session] = time_lbl
-        
+
         repeat_cb = QCheckBox("반복")
         self.repeat_vars[session] = repeat_cb
-        
+
         vol_lbl = QLabel("볼륨:")
         vol_slider = QSlider(Qt.Orientation.Horizontal)
         vol_slider.setRange(0, 100)
         vol_slider.setValue(100)
         vol_slider.setFixedWidth(80)
-        
+        self.volume_sliders[session] = vol_slider
+
         status_layout.addWidget(time_lbl)
         status_layout.addStretch()
         status_layout.addWidget(repeat_cb)
         status_layout.addWidget(vol_lbl)
         status_layout.addWidget(vol_slider)
         layout.addLayout(status_layout)
-        
+
         # Connections
         btn_add.clicked.connect(lambda _, s=session: self.on_add_files(s))
         btn_play.clicked.connect(lambda _, s=session: self.on_play(s, channel_id))
         btn_pause.clicked.connect(lambda _, s=session: self.on_pause(s))
         btn_stop.clicked.connect(lambda _, s=session: self.on_stop(s))
-        btn_clear.clicked.connect(lambda _, s=session: self.playlists[s].clear())
+        btn_clear.clicked.connect(lambda _, s=session: self.on_clear_playlist(s))
         playlist.total_time_changed.connect(lambda s=session: self.update_total_time(s))
-        vol_slider.valueChanged.connect(lambda val, c=channel_id: self.update_volume(c, val))
-        
+        repeat_cb.toggled.connect(lambda _: self._schedule_autosave())
+        vol_slider.valueChanged.connect(lambda val, c=channel_id: self._on_volume_changed(c, val))
+
         return panel
-            
+
+    def on_clear_playlist(self, session):
+        if session in self.playlists:
+            self.playlists[session].clear()
+            self.update_total_time(session)
+
+    def _on_volume_changed(self, channel_id, val):
+        self.update_volume(channel_id, val)
+        self._schedule_autosave()
+
     def on_add_files(self, session):
         files, _ = QFileDialog.getOpenFileNames(self, "음원 파일 다중 선택", "", "Audio Files (*.mp3 *.wav *.ogg *.m4a)")
         for file in files:
             self.playlists[session].add_audio_file(file, 0.0)
-            
+
     def update_volume(self, channel_id, val):
+        ensure_scheduler_mixer()
         channel = pygame.mixer.Channel(channel_id)
         channel.set_volume(val / 100.0)
-        
+
+    def _get_cached_audio_duration(self, path: str) -> float:
+        try:
+            st = os.stat(path)
+            cache_key = (path, st.st_mtime_ns, st.st_size)
+            if cache_key in self._duration_cache:
+                return self._duration_cache[cache_key]
+            try:
+                ensure_scheduler_mixer()
+                sound = pygame.mixer.Sound(path)
+                dur = float(sound.get_length())
+            except Exception:
+                from pydub import AudioSegment
+                seg = AudioSegment.from_file(path)
+                dur = len(seg) / 1000.0
+            self._duration_cache[cache_key] = dur
+            return dur
+        except Exception:
+            return 0.0
+
     def update_total_time(self, session):
+        if self._is_loading_state:
+            return
         playlist = self.playlists[session]
         total_seconds = 0.0
-        
+        missing_count = 0
+        active_idx = self.active_playing[session][0] if session in self.active_playing else -1
+
         for i in range(playlist.count()):
             item = playlist.item(i)
             data = item.data(Qt.ItemDataRole.UserRole)
-            path = data['path']
-            delay = data['delay']
+            path = data.get('path', '')
+            delay = float(data.get('delay', 0.0) or 0.0)
             name = os.path.basename(path)
-            
-            try:
-                if os.path.exists(path):
-                    try:
-                        sound = pygame.mixer.Sound(path)
-                        total_seconds += sound.get_length()
-                    except Exception:
-                        from pydub import AudioSegment
-                        seg = AudioSegment.from_file(path)
-                        total_seconds += len(seg) / 1000.0
-            except Exception:
-                pass
+            exists = bool(path and os.path.exists(path))
+
+            if exists:
+                total_seconds += self._get_cached_audio_duration(path)
+            else:
+                missing_count += 1
             total_seconds += delay
-            
-            # 아이템 텍스트에 타임라인(누적 완료 시간) 업데이트
+
             m, s = divmod(int(total_seconds), 60)
-            item.setText(f"[{m:02d}분 {s:02d}초] {name} (딜레이: {delay}초)")
-            
+            if exists:
+                base_label = f"[{m:02d}분 {s:02d}초] {name} (딜레이: {delay}초)"
+            else:
+                base_label = f"[{m:02d}분 {s:02d}초] ⚠️ [파일 없음] {name} (딜레이: {delay}초)"
+
+            if i == active_idx:
+                self.active_playing[session] = (active_idx, base_label)
+            else:
+                item.setText(base_label)
+                if exists:
+                    item.setForeground(QBrush())
+                    item.setBackground(QBrush())
+                    item.setToolTip(path)
+                else:
+                    item.setForeground(QColor("#ff7b72"))
+                    item.setBackground(QColor("#3d1a1f"))
+                    item.setToolTip(f"⚠️ 파일을 찾을 수 없습니다 (삭제/이동됨):\n{path}")
+
         m, s = divmod(int(total_seconds), 60)
-        self.time_labels[session].setText(f"예상 소요: {m:02d}분 {s:02d}초")
-        
-    def on_play(self, session, channel_id):
+        if missing_count > 0:
+            self.time_labels[session].setText(f"예상 소요: {m:02d}분 {s:02d}초 | ⚠️ 누락 {missing_count}개")
+            self.time_labels[session].setStyleSheet("font-weight: bold; color: #ff7b72;")
+        else:
+            self.time_labels[session].setText(f"예상 소요: {m:02d}분 {s:02d}초")
+            self.time_labels[session].setStyleSheet("font-weight: bold; color: #58a6ff;")
+
+        self._schedule_autosave()
+
+    def on_play(self, session, channel_id, is_auto=False):
         if session in self.play_threads and self.play_threads[session].isRunning():
             return
-            
+
         playlist = self.playlists[session]
         if playlist.count() == 0:
             return
-            
-        items = []
-        # If there's a selection, play from first selected index
+
+        # Auto-scheduled runs always start from index 0; manual runs honor selection
         start_index = 0
-        selected = playlist.selectedIndexes()
-        if selected:
-            start_index = selected[0].row()
-            
+        if not is_auto:
+            selected = playlist.selectedIndexes()
+            if selected:
+                start_index = selected[0].row()
+
         # 재생 시작 시 파란색 선택 해제 -> 재생 녹색 애니메이션이 가려지지 않음!
         playlist.clearSelection()
         playlist.setCurrentItem(None)
-            
+
+        items = []
         for i in range(playlist.count()):
             items.append(playlist.item(i).data(Qt.ItemDataRole.UserRole))
-            
+
+        # Pre-check missing files from start_index onward
+        missing_names = [
+            os.path.basename(it.get('path', ''))
+            for it in items[start_index:]
+            if not it.get('path') or not os.path.exists(it['path'])
+        ]
+        if missing_names:
+            self.update_total_time(session)
+            preview_names = ", ".join(missing_names[:3])
+            suffix = f" 외 {len(missing_names) - 3}개" if len(missing_names) > 3 else ""
+            _log_scheduler(f"[{session}] 재생 전 누락 파일 {len(missing_names)}개 감지: {', '.join(missing_names)}")
+            self._set_status_banner(
+                f"⚠️ [{session}] 누락 파일 {len(missing_names)}개 감지 ({preview_names}{suffix})",
+                "warn",
+            )
+            if not is_auto:
+                if len(missing_names) >= len(items[start_index:]):
+                    QMessageBox.warning(
+                        self,
+                        "재생 불가 — 파일 없음",
+                        f"[{session}] 재생 구간에 있는 파일이 모두 삭제되었거나 찾을 수 없습니다.\n\n"
+                        + "\n".join(f"• {n}" for n in missing_names[:5]),
+                    )
+                    return
+                bullet_list = "\n".join(f"• {n}" for n in missing_names[:5])
+                if len(missing_names) > 5:
+                    bullet_list += f"\n... 외 {len(missing_names) - 5}개"
+                ans = QMessageBox.question(
+                    self,
+                    "누락 파일 안내",
+                    f"[{session}] 리스트에서 아래 {len(missing_names)}개 파일을 찾을 수 없습니다:\n\n"
+                    f"{bullet_list}\n\n누락된 파일은 건너뛰고 나머지 파일만 재생할까요?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.Yes,
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+            elif len(missing_names) >= len(items[start_index:]):
+                return
+
+        if not is_auto:
+            self._active_schedule_rows[session] = None
+
+        self._run_counter += 1
+        run_id = self._run_counter
+        self.active_run_ids[session] = run_id
+
         repeat = self.repeat_vars[session].isChecked()
-        
-        thread = PlaybackThread(items, start_index=start_index, repeat=repeat, channel_id=channel_id, parent=self)
-        thread.item_playing.connect(lambda idx, s=session: self.highlight_item(s, idx))
-        thread.playback_finished.connect(lambda s=session: self.clear_highlight(s))
-        
+        vol = self.volume_sliders[session].value() / 100.0 if session in self.volume_sliders else 1.0
+        if session in self.pause_buttons:
+            self.pause_buttons[session].setText("⏸")
+
+        _log_scheduler(
+            f"[{'자동' if is_auto else '수동'} 재생 시작] {session} (run={run_id}, start={start_index}, items={len(items)}, repeat={repeat})"
+        )
+
+        thread = PlaybackThread(
+            items,
+            start_index=start_index,
+            repeat=repeat,
+            channel_id=channel_id,
+            run_id=run_id,
+            session_name=session,
+            initial_volume=vol,
+            parent=self,
+        )
+        thread.item_playing.connect(lambda rid, idx, s=session: self._on_item_playing(s, rid, idx))
+        thread.item_skipped.connect(lambda rid, idx, reason, s=session: self._on_item_skipped(s, rid, idx, reason))
+        thread.playback_error.connect(lambda rid, err_msg, s=session: self._on_playback_error(s, rid, err_msg))
+        thread.playback_finished.connect(lambda rid, s=session: self._on_playback_finished(s, rid))
+
         self.play_threads[session] = thread
         thread.start()
-        
-    def on_pause(self, session):
-        if session in self.play_threads:
-            self.play_threads[session].pause()
-            
-    def on_stop(self, session):
-        if session in self.play_threads:
-            self.play_threads[session].stop()
+
+    def _on_item_playing(self, session: str, run_id: int, idx: int):
+        if self.active_run_ids.get(session) != run_id:
+            return
+        self.highlight_item(session, idx)
+
+    def _on_item_skipped(self, session: str, run_id: int, idx: int, reason: str):
+        if self.active_run_ids.get(session) != run_id:
+            return
+        playlist = self.playlists.get(session)
+        name = ""
+        if playlist and 0 <= idx < playlist.count():
+            item = playlist.item(idx)
+            data = item.data(Qt.ItemDataRole.UserRole) or {}
+            name = os.path.basename(data.get("path", ""))
+            item.setForeground(QColor("#ff7b72"))
+            item.setBackground(QColor("#3d1a1f"))
+        self._set_status_banner(f"⚠️ [{session}] 건너뜀: {name or idx+1} ({reason})", "warn")
+
+    def _on_playback_error(self, session: str, run_id: int, err_msg: str):
+        if self.active_run_ids.get(session) != run_id:
+            return
+        self._set_status_banner(f"🚨 {err_msg}", "warn")
+
+    def _on_playback_finished(self, session: str, run_id: int):
+        if self.active_run_ids.get(session) != run_id:
+            return
+        self.active_run_ids.pop(session, None)
+        self._active_schedule_rows.pop(session, None)
+        if session in self.pause_buttons:
+            self.pause_buttons[session].setText("⏸")
         self.clear_highlight(session)
-            
+
+    def on_pause(self, session):
+        if session in self.play_threads and self.play_threads[session].isRunning():
+            thread = self.play_threads[session]
+            thread.pause()
+            if session in self.pause_buttons:
+                self.pause_buttons[session].setText("▶️ 재개" if thread.is_paused() else "⏸")
+            self._on_anim_tick()
+
+    def on_stop(self, session):
+        self.active_run_ids.pop(session, None)
+        self._active_schedule_rows.pop(session, None)
+        if session in self.play_threads:
+            thread = self.play_threads[session]
+            thread.stop()
+            try:
+                if pygame.mixer.get_init():
+                    channel_id = int(session.replace("수련", "")) - 1
+                    pygame.mixer.Channel(channel_id).stop()
+            except Exception:
+                pass
+            if thread.isRunning():
+                thread.wait(500)
+        if session in self.pause_buttons:
+            self.pause_buttons[session].setText("⏸")
+        self.clear_highlight(session)
+
     def highlight_item(self, session, idx):
         playlist = self.playlists[session]
         # 이전 재생 항목 원복
@@ -793,24 +1198,39 @@ class SchedulerTab(QWidget):
             if 0 <= old_idx < playlist.count():
                 old_item = playlist.item(old_idx)
                 old_item.setText(old_base_txt)
-                old_item.setBackground(QBrush())
-                old_item.setForeground(QBrush())
+                old_data = old_item.data(Qt.ItemDataRole.UserRole) or {}
+                if old_data.get('path') and os.path.exists(old_data['path']):
+                    old_item.setBackground(QBrush())
+                    old_item.setForeground(QBrush())
+                else:
+                    old_item.setForeground(QColor("#ff7b72"))
+                    old_item.setBackground(QColor("#3d1a1f"))
 
         if 0 <= idx < playlist.count():
             item = playlist.item(idx)
             cur_txt = item.text()
-            # 원본 텍스트 추출 (기존 애니메이션 접두사 및 재생중 접미사 제거)
-            base_txt = re.sub(r'^(?:🎵|▶️|🔊|🎶|⚡)\s*[\S]*\s*', '', cur_txt)
-            base_txt = re.sub(r'\s*\[🔊 재생중\]$', '', base_txt)
-            
+            # 원본 텍스트 추출 (기존 애니메이션 접두사 및 재생중/일시정지 접미사 제거)
+            base_txt = re.sub(r'^(?:🎵|▶️|🔊|🎶|⚡|⏸)\s*(?:▌|█▌|██|▌█)?\s*', '', cur_txt)
+            base_txt = re.sub(r'\s*\[(?:🔊 재생중|일시정지됨)\]$', '', base_txt)
+
             self.active_playing[session] = (idx, base_txt)
-            item.setBackground(QColor("#238636"))
-            item.setForeground(QColor("#ffffff"))
-            item.setText(f"▶️ █▌ {base_txt} [🔊 재생중]")
+            is_paused = (
+                session in self.play_threads
+                and self.play_threads[session].isRunning()
+                and self.play_threads[session].is_paused()
+            )
+            if is_paused:
+                item.setBackground(QColor("#9e6a03"))
+                item.setForeground(QColor("#ffffff"))
+                item.setText(f"⏸ {base_txt} [일시정지됨]")
+            else:
+                item.setBackground(QColor("#238636"))
+                item.setForeground(QColor("#ffffff"))
+                item.setText(f"▶️ █▌ {base_txt} [🔊 재생중]")
             playlist.scrollToItem(item, QListWidget.ScrollHint.PositionAtCenter)
             playlist.clearSelection()
             playlist.setCurrentItem(None)
-                
+
     def clear_highlight(self, session):
         playlist = self.playlists[session]
         if session in self.active_playing:
@@ -820,56 +1240,161 @@ class SchedulerTab(QWidget):
                 old_item.setText(old_base_txt)
                 old_item.setBackground(QBrush())
                 old_item.setForeground(QBrush())
-                
+
         for i in range(playlist.count()):
             item = playlist.item(i)
-            item.setBackground(QBrush())
-            item.setForeground(QBrush())
+            data = item.data(Qt.ItemDataRole.UserRole) or {}
+            path = data.get('path', '')
+            if path and os.path.exists(path):
+                item.setBackground(QBrush())
+                item.setForeground(QBrush())
+            else:
+                item.setForeground(QColor("#ff7b72"))
+                item.setBackground(QColor("#3d1a1f"))
 
     def _on_anim_tick(self):
         """재생 중인 곡 실시간 이퀄라이저 애니메이션 프레임 업데이트"""
         if not self.active_playing:
             return
-            
+
         self.anim_frame = (self.anim_frame + 1) % 4
         EQ_FRAMES = ["🎵 ▌", "▶️ █▌", "🔊 ██", "🎶 ▌█"]
         PULSE_COLORS = ["#1b5e20", "#238636", "#2e7d32", "#238636"]
-        
+
         icon = EQ_FRAMES[self.anim_frame]
         bg_col = QColor(PULSE_COLORS[self.anim_frame])
-        
+
         for session, (idx, base_txt) in list(self.active_playing.items()):
             if session not in self.playlists:
                 continue
             playlist = self.playlists[session]
             if 0 <= idx < playlist.count():
                 item = playlist.item(idx)
-                item.setText(f"{icon} {base_txt} [🔊 재생중]")
-                item.setBackground(bg_col)
-                item.setForeground(QColor("#ffffff"))
+                thread = self.play_threads.get(session)
+                if thread and thread.isRunning() and thread.is_paused():
+                    item.setText(f"⏸ {base_txt} [일시정지됨]")
+                    item.setBackground(QColor("#9e6a03"))
+                    item.setForeground(QColor("#ffffff"))
+                else:
+                    item.setText(f"{icon} {base_txt} [🔊 재생중]")
+                    item.setBackground(bg_col)
+                    item.setForeground(QColor("#ffffff"))
 
     def check_schedule(self):
-        now = QTime.currentTime()
-        
+        now = datetime.now()
+        cur_hm = (now.hour, now.minute)
+        date_hm = now.strftime("%Y-%m-%d %H:%M")
+
+        # Keep per-minute dedupe sets small
+        if self._triggered_starts:
+            self._triggered_starts = {k: v for k, v in self._triggered_starts.items() if k[1] == date_hm}
+        if self._triggered_stops:
+            self._triggered_stops = {k: v for k, v in self._triggered_stops.items() if k[1] == date_hm}
+
         for row in range(20):
             chk = self.schedule_table.item(row, 0)
-            if chk.checkState() == Qt.CheckState.Checked:
-                start_time = self.schedule_table.cellWidget(row, 1).time()
-                end_time = self.schedule_table.cellWidget(row, 2).time()
-                session = self.schedule_table.cellWidget(row, 3).currentText()
-                
-                # Check if we should start
-                if start_time.hour() == now.hour() and start_time.minute() == now.minute() and start_time.second() == now.second():
-                    if session not in self.play_threads or not self.play_threads[session].isRunning():
-                        # Determine channel_id from session
-                        channel_id = int(session.replace("수련", "")) - 1
-                        self.on_play(session, channel_id)
-                
-                # Check if we should stop
-                if end_time.hour() == now.hour() and end_time.minute() == now.minute() and end_time.second() == now.second():
-                    if session in self.play_threads and self.play_threads[session].isRunning():
+            if not chk or chk.checkState() != Qt.CheckState.Checked:
+                continue
+
+            start_time = self.schedule_table.cellWidget(row, 1).time()
+            end_time = self.schedule_table.cellWidget(row, 2).time()
+            session = self.schedule_table.cellWidget(row, 3).currentText()
+            start_hm = (start_time.hour(), start_time.minute())
+            end_hm = (end_time.hour(), end_time.minute())
+
+            # 1. Auto-start (minute-level within first 15s of minute so App Nap / jitter never skips :00)
+            if cur_hm == start_hm and now.second < 15 and (row, date_hm) not in self._triggered_starts:
+                self._triggered_starts[(row, date_hm)] = True
+                if session not in self.play_threads or not self.play_threads[session].isRunning():
+                    channel_id = int(session.replace("수련", "")) - 1
+                    self._active_schedule_rows[session] = row
+                    _log_scheduler(
+                        f"[자동 예약 시작] 행 {row + 1} ({start_hm[0]:02d}:{start_hm[1]:02d}~{end_hm[0]:02d}:{end_hm[1]:02d}) -> {session}"
+                    )
+                    self._set_status_banner(
+                        f"🟢 [자동 예약 시작] {session} ({start_hm[0]:02d}:{start_hm[1]:02d} ~ {end_hm[0]:02d}:{end_hm[1]:02d})",
+                        "ok",
+                    )
+                    self.on_play(session, channel_id, is_auto=True)
+
+            # 2. Auto-stop (cross-row guard: only owning row or valid non-inverted manual session stops)
+            if cur_hm == end_hm and now.second < 15 and (row, date_hm) not in self._triggered_stops:
+                is_running = session in self.play_threads and self.play_threads[session].isRunning()
+                if is_running:
+                    self._triggered_stops[(row, date_hm)] = True
+                    owner_row = self._active_schedule_rows.get(session)
+                    can_stop = (owner_row == row) or (owner_row is None and start_hm < end_hm)
+                    if can_stop:
+                        _log_scheduler(
+                            f"[자동 예약 종료] 행 {row + 1} ({end_hm[0]:02d}:{end_hm[1]:02d}) -> {session}"
+                        )
                         self.on_stop(session)
-                        chk.setCheckState(Qt.CheckState.Unchecked) # Auto uncheck after finish
+                        chk.setCheckState(Qt.CheckState.Unchecked)
+                        self._set_status_banner(
+                            f"⏹ [자동 예약 종료] {session} ({end_hm[0]:02d}:{end_hm[1]:02d})",
+                            "info",
+                        )
+                        self._schedule_autosave()
+                    else:
+                        owner_desc = f"행 {owner_row + 1}" if owner_row is not None else "수동"
+                        _log_scheduler(
+                            f"[교차 종료 차단] 행 {row + 1} 종료시각({end_hm[0]:02d}:{end_hm[1]:02d}) 무시 — 현재 {session}은 {owner_desc} 실행 중"
+                        )
+
+    def on_reconnect_audio(self):
+        running_sessions = [s for s, t in self.play_threads.items() if t.isRunning()]
+        if running_sessions:
+            ans = QMessageBox.question(
+                self,
+                "오디오 엔진 재연결",
+                f"현재 재생 중인 수련({', '.join(running_sessions)})을 멈추고 오디오 출력 장치를 재연결할까요?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+            for s in running_sessions:
+                self.on_stop(s)
+
+        try:
+            if pygame.mixer.get_init():
+                pygame.mixer.stop()
+                pygame.mixer.quit()
+        except Exception:
+            pass
+
+        ensure_scheduler_mixer()
+        for idx, sess in enumerate(self.sessions):
+            vol = self.volume_sliders[sess].value() if sess in self.volume_sliders else 100
+            pygame.mixer.Channel(idx).set_volume(vol / 100.0)
+
+        _log_scheduler("[사용자 요청] 오디오 엔진 수동 재연결 완료 (채널 0~5 예약 복구)")
+        self._set_status_banner("✅ 오디오 엔진 재연결 완료 (채널 0~5 예약 복구)", "ok")
+
+    def on_open_log(self):
+        if os.path.exists(SCHEDULER_LOG_PATH):
+            try:
+                with open(SCHEDULER_LOG_PATH, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = f.readlines()[-120:]
+                log_text = "".join(lines) if lines else "(기록된 로그가 없습니다)"
+            except Exception as e:
+                log_text = f"로그 읽기 실패: {e}"
+        else:
+            log_text = f"아직 기록된 스케줄러 로그가 없습니다.\n(경로: {os.path.abspath(SCHEDULER_LOG_PATH)})"
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("📄 AI 마스터 자동 스케줄러 로그 (최근 120줄)")
+        dlg.resize(760, 460)
+        lay = QVBoxLayout(dlg)
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        txt.setPlainText(log_text)
+        txt.verticalScrollBar().setValue(txt.verticalScrollBar().maximum())
+        lay.addWidget(txt)
+        btn_close = QPushButton("닫기")
+        btn_close.clicked.connect(dlg.accept)
+        lay.addWidget(btn_close)
+        dlg.exec()
 
     def _get_state_dict(self):
         state = {
@@ -884,6 +1409,7 @@ class SchedulerTab(QWidget):
                 items.append(playlist.item(i).data(Qt.ItemDataRole.UserRole))
             state["sessions"][session] = {
                 "repeat": self.repeat_vars[session].isChecked(),
+                "volume": self.volume_sliders[session].value() if session in self.volume_sliders else 100,
                 "items": items
             }
         # Save Schedules
@@ -899,42 +1425,77 @@ class SchedulerTab(QWidget):
                 "session": session
             })
         return state
-        
+
     def _apply_state_dict(self, state):
-        if "sessions" in state:
-            for session, data in state["sessions"].items():
-                if session in self.sessions:
-                    self.playlists[session].clear()
-                    self.repeat_vars[session].setChecked(data.get("repeat", False))
-                    for item in data.get("items", []):
-                        self.playlists[session].add_audio_file(item["path"], item["delay"])
-                        
-        if "schedules" in state:
-            for row, data in enumerate(state["schedules"]):
-                if row >= 20: break
-                self.schedule_table.item(row, 0).setCheckState(Qt.CheckState.Checked if data["checked"] else Qt.CheckState.Unchecked)
-                self.schedule_table.cellWidget(row, 1).setTime(QTime.fromString(data["start"], "HH:mm"))
-                self.schedule_table.cellWidget(row, 2).setTime(QTime.fromString(data["end"], "HH:mm"))
-                self.schedule_table.cellWidget(row, 3).setCurrentText(data["session"])
+        self._is_loading_state = True
+        try:
+            if "sessions" in state:
+                for session, data in state["sessions"].items():
+                    if session in self.sessions:
+                        self.playlists[session].clear()
+                        self.repeat_vars[session].setChecked(data.get("repeat", False))
+                        if session in self.volume_sliders:
+                            vol = int(data.get("volume", 100))
+                            self.volume_sliders[session].setValue(max(0, min(100, vol)))
+                        for item in data.get("items", []):
+                            self.playlists[session].add_audio_file(item["path"], item.get("delay", 0.0))
+
+            if "schedules" in state:
+                for row, data in enumerate(state["schedules"]):
+                    if row >= 20:
+                        break
+                    self.schedule_table.item(row, 0).setCheckState(
+                        Qt.CheckState.Checked if data["checked"] else Qt.CheckState.Unchecked
+                    )
+                    self.schedule_table.cellWidget(row, 1).setTime(QTime.fromString(data["start"], "HH:mm"))
+                    self.schedule_table.cellWidget(row, 2).setTime(QTime.fromString(data["end"], "HH:mm"))
+                    self.schedule_table.cellWidget(row, 3).setCurrentText(data["session"])
+        finally:
+            self._is_loading_state = False
+
+        total_missing = 0
+        for session in self.sessions:
+            self.update_total_time(session)
+            pl = self.playlists[session]
+            for i in range(pl.count()):
+                p = (pl.item(i).data(Qt.ItemDataRole.UserRole) or {}).get("path", "")
+                if not p or not os.path.exists(p):
+                    total_missing += 1
+        for row in range(20):
+            self._validate_schedule_row(row)
+
+        if total_missing > 0:
+            self._set_status_banner(
+                f"⚠️ 전체 리스트에서 파일 없음 {total_missing}개 감지 (빨간색 항목 확인 필요)",
+                "warn",
+            )
+        else:
+            self._set_status_banner("✅ 자동 스케줄러 대기 중 (모든 파일 정상)", "info")
 
     def save_state(self):
-        # Auto-save
+        # Atomic auto-save so mid-write crash never corrupts scheduler_state.json
         state = self._get_state_dict()
         try:
             os.makedirs("projects", exist_ok=True)
-            with open("projects/scheduler_state.json", "w", encoding="utf-8") as f:
+            dst = os.path.join("projects", "scheduler_state.json")
+            tmp = os.path.join("projects", "scheduler_state.json.tmp")
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(state, f, ensure_ascii=False, indent=4)
-        except: pass
-            
+            os.replace(tmp, dst)
+        except Exception as e:
+            _log_scheduler(f"자동 저장 실패: {e}")
+
     def load_state(self):
         # Auto-load
         try:
-            if not os.path.exists("projects/scheduler_state.json"): return
+            if not os.path.exists("projects/scheduler_state.json"):
+                return
             with open("projects/scheduler_state.json", "r", encoding="utf-8") as f:
                 state = json.load(f)
             self._apply_state_dict(state)
-        except: pass
-        
+        except Exception as e:
+            _log_scheduler(f"상태 불러오기 실패: {e}")
+
     def save_to_file(self):
         file_path, _ = QFileDialog.getSaveFileName(
             self, "스케줄 파일 저장", "",
@@ -950,7 +1511,7 @@ class SchedulerTab(QWidget):
                 QMessageBox.information(self, "성공", f"스케줄이 성공적으로 저장되었습니다:\n{file_path}")
             except Exception as e:
                 QMessageBox.critical(self, "저장 오류", f"스케줄 파일 저장 중 오류가 발생했습니다:\n{e}")
-            
+
     def load_from_file(self):
         file_path, _ = QFileDialog.getOpenFileName(
             self, "스케줄 파일 불러오기", "",
@@ -961,6 +1522,7 @@ class SchedulerTab(QWidget):
                 with open(file_path, "r", encoding="utf-8") as f:
                     state = json.load(f)
                 self._apply_state_dict(state)
+                self._schedule_autosave()
                 QMessageBox.information(self, "성공", f"스케줄을 성공적으로 불러왔습니다:\n{os.path.basename(file_path)}")
             except Exception as e:
                 QMessageBox.critical(self, "불러오기 오류", f"스케줄 파일 형식이 올바르지 않거나 읽을 수 없습니다:\n{e}")

@@ -138,7 +138,10 @@ class MainWindow(QMainWindow):
         self.playback_state = "STOPPED"
         
         pygame.mixer.init()
-        self.preview_channel = pygame.mixer.Channel(2) # 채널 2 사용
+        if pygame.mixer.get_num_channels() < 12:
+            pygame.mixer.set_num_channels(12)
+        pygame.mixer.set_reserved(6)
+        self.preview_channel = pygame.mixer.Channel(7) # 채널 7 사용 (스케줄러 채널 0~5와 분리)
         
         self.custom_voice_names = {f"user{i}": f"내 목소리 {i}" for i in range(1, 11)}
         self.init_ui()
@@ -1686,6 +1689,12 @@ class MainWindow(QMainWindow):
             lock_file = os.path.join(tempfile.gettempdir(), "aimaster_tts_running.lock")
             if os.path.exists(lock_file):
                 os.remove(lock_file)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "scheduler_tab") and self.scheduler_tab:
+                for s in list(self.scheduler_tab.play_threads.keys()):
+                    self.scheduler_tab.on_stop(s)
         except Exception:
             pass
         try:
