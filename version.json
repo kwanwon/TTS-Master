@@ -1,6 +1,6 @@
 {
-  "version": "1.9.34",
+  "version": "1.9.35",
   "release_date": "2026-12-07",
   "app_name": "AIMaster_TTS",
-  "description": "AI 마스터 자동 스케줄 안정화: 누락 파일 경고/표시, 예약 교차 종료 차단, macOS App Nap 방지, 채널 예약 및 오디오 복구, 즉시 자동저장"
+  "description": "AI 마스터 자동 스케줄 상단 상태 배너 높이 고정 및 레이아웃 비율 보정"
 }

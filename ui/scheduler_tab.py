@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget, QListWidgetItem,
     QTabWidget, QTabBar, QGroupBox, QLabel, QSlider, QTableWidget, QTableWidgetItem, QCheckBox,
     QComboBox, QHeaderView, QMenu, QInputDialog, QMessageBox, QFileDialog, QTimeEdit,
-    QSplitter, QApplication, QDialog, QPlainTextEdit
+    QSplitter, QApplication, QDialog, QPlainTextEdit, QSizePolicy
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal, QTimer, QTime, QUrl, QMimeData
 from PyQt6.QtGui import QAction, QKeySequence, QColor, QDropEvent, QDragEnterEvent, QDragMoveEvent, QBrush, QDrag, QFont
@@ -752,8 +752,14 @@ class SchedulerTab(QWidget):
     def init_ui(self):
         main_layout = QVBoxLayout(self)
 
-        # Top Panel: Save / Load / Reconnect / Logs / Live Status Banner
-        top_layout = QHBoxLayout()
+        # Top Panel: Save / Load / Reconnect / Logs / Live Status Banner (compact fixed height)
+        top_bar = QWidget()
+        top_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        top_bar.setFixedHeight(38)
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(0, 0, 0, 0)
+        top_layout.setSpacing(6)
+
         btn_save_state = QPushButton("💾 현재 스케줄 파일로 저장 (.json)")
         btn_load_state = QPushButton("📂 스케줄 파일 불러오기 (.json)")
         btn_reconnect_audio = QPushButton("🔊 오디오 재연결")
@@ -764,6 +770,8 @@ class SchedulerTab(QWidget):
         btn_view_log.clicked.connect(self.on_open_log)
 
         self.lbl_status_banner = QLabel("✅ 자동 스케줄러 대기 중")
+        self.lbl_status_banner.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.lbl_status_banner.setFixedHeight(30)
         self._set_status_banner("✅ 자동 스케줄러 대기 중", "info")
 
         top_layout.addWidget(btn_save_state)
@@ -771,7 +779,7 @@ class SchedulerTab(QWidget):
         top_layout.addWidget(btn_reconnect_audio)
         top_layout.addWidget(btn_view_log)
         top_layout.addWidget(self.lbl_status_banner, 1)
-        main_layout.addLayout(top_layout)
+        main_layout.addWidget(top_bar, 0)
 
         # Splitter for Tabs (Left) and Schedule Table (Right)
         content_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -849,7 +857,7 @@ class SchedulerTab(QWidget):
         content_splitter.addWidget(right_panel)
 
         content_splitter.setSizes([800, 300])
-        main_layout.addWidget(content_splitter)
+        main_layout.addWidget(content_splitter, 1)
 
     def _validate_schedule_row(self, row: int):
         if row < 0 or row >= self.schedule_table.rowCount():
