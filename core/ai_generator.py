@@ -1332,16 +1332,297 @@ class AIGenerator:
         }
 
     @staticmethod
+    def _get_warmup_lang_level_guide(lang_mode: str) -> tuple:
+        """Returns (normalized_lang, detailed_level_guide) shared across warmup & jump rope."""
+        from core.warmup_engine import normalize_lang_code
+
+        lg = normalize_lang_code(lang_mode)
+        level_guides = {
+            "kr": "한국어 전용 모드: 영어 없이 힘차고 명확한 한국어 사범 구령만 작성하세요.",
+            "en_1": "영어 최하(한·영 · 아주 천천히): 한국어 설명 뒤에 쉬운 미국 체육관 현장 영어를 이어서 작성하세요. 콩글리시 한글 표기 금지.",
+            "en_2": "영어 하(한·영 · 천천히): 한국어 설명과 함께 명확하고 쉬운 미국 현장 실전 영어 구령을 작성하세요.",
+            "en_3": "영어 중(한·영 · 보통 속도): 짧은 한국어 힌트 뒤에 익숙해진 현장 실전 영어 문장으로 작성하세요.",
+            "en_only_1": "완전초보(100% 영어 · 아주 천천히): 한국어 없이 유치부도 이해하는 2~5단어 아주 쉬운 영어로만 작성하세요. 한글·어려운 단어 금지!",
+            "en_only_2": "초보(100% 영어 · 천천히): 한국어 없이 초등 저학년도 쉽게 따라 하는 짧은 기초 영어 문장으로만 작성하세요. 한글·어려운 단어 금지!",
+            "en_4": "영어 중상(100% 영어 · 천천히): 한국어 없이 쉽고 익숙한 미국 체육관 현장 영어로만 작성하세요. 의학/해부학 전문용어 금지!",
+            "en_5": "영어 상(100% 영어 · 보통 속도): 한국어 없이 자연스러운 보통 속도의 미국 현장 코칭 영어로 작성하세요.",
+            "en_6": "영어 최상(100% 영어 · 원어민 속도): 한국어 없이 활기차고 자연스러운 미국 코치 현장 속도로 작성하세요.",
+        }
+        return lg, level_guides.get(lg, level_guides["en_2"])
+
+    def parse_jump_rope_curriculum(
+        self,
+        document_text: str = "",
+        user_prompt: str = "",
+        lang_mode: str = "en_2",
+        refine_mode: bool = False,
+        existing_stages: Optional[List[Dict[str, Any]]] = None,
+        existing_movements: Optional[List[Dict[str, Any]]] = None,
+    ) -> dict:
+        """
+        Parses a music jump rope curriculum file or user prompt into progressive stages
+        and normalized movements across all 9 language tiers.
+        """
+        from core.jump_rope_engine import (
+            DEFAULT_JR_STAGES,
+            JR_CADENCE_LABELS,
+            get_default_jr_start_cue,
+            get_default_jr_end_cue,
+            _jr_mv,
+        )
+
+        lg, level_guide = self._get_warmup_lang_level_guide(lang_mode)
+        common_cfg = load_common_settings()
+        common_info = (common_cfg.get("common_info", "") or common_cfg.get("common_doc_text", "")).strip()
+        valid_cadences = set(JR_CADENCE_LABELS.keys())
+
+        system_prompt = f"""당신은 음악줄넘기 전문 클럽의 수석 지도자이자 한/영 코칭 오디오 대본 아키텍트입니다.
+사용자가 입력한 지도표(계획표/커리큘럼) 또는 요구사항을 분석하여, 음악줄넘기 특성에 맞게 **진도별 단계(stages)**로 세분화하고 각 단계에 속한 **동작 루틴(movements)**을 JSON으로 구성하세요.
+
+[필수 규칙]
+1. '도장', '기립' 단어는 절대 사용하지 마세요. 정중한 지도 존댓말("~하세요", "~합니다")을 사용하세요.
+2. [언어 난이도 ({lg})]: {level_guide}
+   - 줄넘기 현장 영어 예시: "Feet together, small jumps!", "Jog in place, left and right!", "Cross your arms like an X!", "Jump higher, spin twice fast!", "Drop your rope, shake your legs!"
+3. [진도별 세분화 규칙]:
+   - 지도표에 주차(1주차~N주차), 차시(1차시~), 급수(10급~1급), 또는 커리큘럼 단계가 적혀 있으면 그 진도 체계를 그대로 stages 배열로 세분화하세요.
+   - 별도 진도 구분이 없으면 표준 6단계(0.줄잡기·정렬, 1.기본 몸풀기, 2.기본기 입문, 3.응용·연결, 4.고난도·스피드, 5.마무리 스트레칭) 중 필요한 단계로 자동 분류하세요.
+   - 각 동작(movement)의 `stage` 필드는 반드시 `stages` 배열 안의 `id` 중 하나와 정확히 일치해야 합니다.
+4. [음악줄넘기 박자/측정 방식 (`cadence_type`)]:
+   반드시 다음 중 하나만 사용하세요:
+   "beat_2", "beat_4", "beat_8", "beat_8x2", "beat_8x4", "beat_8x8", "reps_10", "reps_20", "reps_30", "speed_30s", "speed_60s", "hold_15s", "breathing", "cue_only"
+5. 2단 뛰기, 2단 엇갈리기, 무릎 올려 뛰기, 30초/60초 스피드 측정처럼 호흡이 가쁜 고강도 동작은 `needs_recovery: true`로 설정하세요.
+6. `refine_mode`이거나 기존 동작 목록이 주어진 경우, 사용자가 수정한 한글 동작 명칭·순서·단계를 100% 보존하면서 선택된 언어 난이도({lg})에 맞춰 영어 명칭과 구령만 정교하게 다시 맞추세요.
+7. JSON 문자열 내부에 큰따옴표(")를 중복 넣지 마세요.
+
+[반드시 아래 JSON 포맷으로만 응답하세요]
+{{
+  "curriculum_title": "커리큘럼/진도표 제목",
+  "start_cue": "전체 수업 시작 멘트 ({lg} 기준)",
+  "end_cue": "전체 수업 마무리 멘트 ({lg} 기준)",
+  "stages": [
+    {{
+      "id": "stage_1",
+      "title": "1. 기본 몸풀기 (또는 지도표의 진도명)",
+      "folder": "01_기본몸풀기",
+      "default_bpm": 115
+    }}
+  ],
+  "movements": [
+    {{
+      "stage": "stage_1",
+      "name_kr": "양발 모아 뛰기",
+      "name_en": "Two-Foot Basic Bounce",
+      "instruction_kr": "한국어 사범 지도 멘트",
+      "instruction_lang": "선택된 난이도({lg})에 맞춘 실제 구령 멘트",
+      "short_cue": "명칭만 빠르게 진행할 때의 짧은 구령",
+      "cadence_type": "beat_8x4",
+      "default_bpm": 120,
+      "needs_recovery": false,
+      "wait_after_sec": 0.0
+    }}
+  ]
+}}"""
+
+        user_msg = f"[요구사항]: {user_prompt.strip() if user_prompt else '제공된 음악줄넘기 지도표 진도별 세분화'}\n"
+        if refine_mode and existing_movements:
+            simple_stages = [
+                {"id": s.get("id", ""), "title": s.get("title", ""), "default_bpm": s.get("default_bpm", 120)}
+                for s in (existing_stages or DEFAULT_JR_STAGES)
+            ]
+            simple_moves = [
+                {
+                    "stage": m.get("stage", "stage_2_basics"),
+                    "name_kr": m.get("name_kr", ""),
+                    "instruction_kr": m.get("instruction_kr", ""),
+                    "cadence_type": m.get("cadence_type", "beat_8x4"),
+                    "needs_recovery": bool(m.get("needs_recovery", False)),
+                }
+                for m in existing_movements
+            ]
+            user_msg += f"\n[현재 진도 단계]:\n{json.dumps(simple_stages, ensure_ascii=False, indent=2)}\n"
+            user_msg += f"\n[현재 동작 목록 (한글 내용/순서 유지)]:\n{json.dumps(simple_moves, ensure_ascii=False, indent=2)}\n"
+        if document_text.strip():
+            user_msg += f"\n[업로드된 음악줄넘기 지도표/문서 원문]:\n{document_text[:5500]}\n"
+        elif common_info:
+            user_msg += f"\n[공통 설정 수련계획표 참고]:\n{common_info[:2500]}\n"
+
+        raw_resp = self._call_llm(
+            system_prompt,
+            user_msg,
+            max_tokens=2800,
+            temperature=0.4,
+            response_format={"type": "json_object"},
+        )
+        parsed = self.robust_json_loads(raw_resp)
+
+        raw_stages = parsed.get("stages") or []
+        norm_stages: List[Dict[str, Any]] = []
+        seen_stage_ids = set()
+        for idx, st in enumerate(raw_stages):
+            if not isinstance(st, dict):
+                continue
+            sid = str(st.get("id") or f"stage_{idx + 1}").strip()
+            if sid in seen_stage_ids:
+                continue
+            seen_stage_ids.add(sid)
+            title = str(st.get("title") or f"진도 {idx + 1}단계").strip()
+            folder = re.sub(r'[\\/:*?"<>|\r\n]+', "_", str(st.get("folder") or title).strip()).strip(". _")
+            if not folder:
+                folder = f"{idx:02d}_stage_{idx + 1}"
+            try:
+                sbpm = max(80, min(165, int(st.get("default_bpm") or 120)))
+            except Exception:
+                sbpm = 120
+            norm_stages.append({
+                "id": sid,
+                "title": title,
+                "folder": folder,
+                "default_bpm": sbpm,
+            })
+
+        if not norm_stages:
+            norm_stages = copy.deepcopy(DEFAULT_JR_STAGES)
+            seen_stage_ids = {s["id"] for s in norm_stages}
+
+        default_stage_id = norm_stages[0]["id"]
+        norm_moves: List[Dict[str, Any]] = []
+        for idx, it in enumerate(parsed.get("movements") or [], 1):
+            if not isinstance(it, dict):
+                continue
+            st_id = str(it.get("stage") or default_stage_id).strip()
+            if st_id not in seen_stage_ids:
+                st_id = default_stage_id
+            cad = str(it.get("cadence_type") or "beat_8x4").strip()
+            if cad not in valid_cadences:
+                cad = "beat_8x4"
+            name_kr = str(it.get("name_kr") or f"줄넘기 동작 {idx}").strip()
+            name_en = str(it.get("name_en") or f"Jump Rope {idx}").strip()
+            inst_kr = str(it.get("instruction_kr") or f"{name_kr} 동작을 리듬에 맞춰 진행합니다!").strip()
+            inst_lang = str(
+                it.get("instruction_lang")
+                or it.get(f"instruction_{lg}")
+                or it.get("instruction_en")
+                or inst_kr
+            ).strip()
+            short_cue = str(it.get("short_cue") or f"{name_kr}!").strip()
+            try:
+                mbpm = max(80, min(165, int(it.get("default_bpm") or 120)))
+            except Exception:
+                mbpm = 120
+            try:
+                wsec = float(it.get("wait_after_sec") or 0.0)
+            except Exception:
+                wsec = 0.0
+
+            mov = _jr_mv(
+                f"ai_jr_{idx}",
+                st_id,
+                name_kr,
+                name_en,
+                inst_kr,
+                inst_lang if lg == "en_1" else f"{inst_kr} {name_en}!",
+                inst_lang if lg == "en_2" else f"{inst_kr} {name_en}!",
+                inst_lang if lg == "en_3" else f"{inst_kr} {name_en}!",
+                inst_lang if lg == "en_4" else name_en,
+                inst_lang if lg == "en_5" else name_en,
+                f"{name_kr}!",
+                short_cue if lg == "en_1" else f"{name_kr}! {name_en}!",
+                short_cue if lg == "en_2" else f"{name_kr}! {name_en}!",
+                short_cue if lg == "en_3" else f"{name_kr}! {name_en}!",
+                short_cue if lg == "en_4" else f"{name_en}!",
+                short_cue if lg == "en_5" else f"{name_en}!",
+                cadence_type=cad,
+                default_bpm=mbpm,
+                needs_recovery=bool(it.get("needs_recovery", False)),
+                wait_after_sec=wsec,
+                en6=inst_lang if lg == "en_6" else None,
+                short_en6=short_cue if lg == "en_6" else None,
+                en_only_1=inst_lang if lg == "en_only_1" else None,
+                en_only_2=inst_lang if lg == "en_only_2" else None,
+                short_en_only_1=short_cue if lg == "en_only_1" else None,
+                short_en_only_2=short_cue if lg == "en_only_2" else None,
+            )
+            mov[f"instruction_{lg}"] = inst_lang
+            mov[f"short_cue_{lg}"] = short_cue
+            norm_moves.append(mov)
+
+        return {
+            "curriculum_title": str(parsed.get("curriculum_title") or "AI 음악줄넘기 진도 루틴").strip(),
+            "start_cue": str(parsed.get("start_cue") or "").strip() or get_default_jr_start_cue(lg),
+            "end_cue": str(parsed.get("end_cue") or "").strip() or get_default_jr_end_cue(lg),
+            "stages": norm_stages,
+            "movements": norm_moves,
+        }
+
+    def translate_single_jump_rope_movement(
+        self,
+        name_kr: str,
+        instruction_kr: str,
+        short_cue_kr: str = "",
+        lang_mode: str = "en_2",
+    ) -> dict:
+        """Translates a single jump rope movement's Korean cue into the requested English difficulty tier."""
+        lg, guide = self._get_warmup_lang_level_guide(lang_mode if lang_mode != "kr" else "en_2")
+        system_prompt = f"""당신은 음악줄넘기 클럽의 이중언어 코칭 전문가입니다.
+지도자가 수정한 1개 줄넘기 동작의 한글 명칭·멘트를 아래 난이도 기준에 맞춰 쉬운 현장 영어로 변환하세요.
+
+[난이도 기준: {lg}]
+- {guide}
+- 콩글리시 한글 표기 금지, '도장'/'기립' 단어 금지.
+
+[반드시 아래 JSON 객체 형식으로만 응답하세요]
+{{
+  "name_en": "간결한 영문 동작명",
+  "instruction": "자세 설명 포함 모드용 멘트 ({lg} 기준)",
+  "short_cue": "명칭만 빠르게 진행할 때의 짧은 멘트 ({lg} 기준)"
+}}"""
+
+        user_msg = (
+            f"[동작 명칭(한글)]: {name_kr.strip()}\n"
+            f"[지도 멘트(한글)]: {instruction_kr.strip()}\n"
+            f"[짧은 구령(한글)]: {(short_cue_kr or name_kr).strip()}"
+        )
+        raw_resp = self._call_llm(
+            system_prompt,
+            user_msg,
+            max_tokens=500,
+            temperature=0.35,
+            response_format={"type": "json_object"},
+        )
+        parsed = self.robust_json_loads(raw_resp)
+        return {
+            "name_en": str(parsed.get("name_en") or "").strip(),
+            "instruction": str(parsed.get("instruction") or "").strip(),
+            "short_cue": str(parsed.get("short_cue") or "").strip(),
+        }
+
+    @staticmethod
     def detect_target_platform(prompt_text: str) -> str:
         """
         사용자가 1번 탭에서 입력한 텍스트를 분석하여 어떤 플랫폼 창을 열어야 할지 자동 판별합니다.
-        반환값: 'circuit' | 'relay' | 'reaction' | 'combo' | 'round' | 'warmup' | 'shuttle' | 'general_tts'
+        반환값: 'circuit' | 'relay' | 'reaction' | 'combo' | 'round' | 'warmup' | 'shuttle' | 'jump_rope' | 'general_tts'
         """
         t = (prompt_text or "").strip().lower()
         if not t:
             return "circuit"
         if any(k in t for k in ["셔틀런", "왕복달리기", "오래달리기", "페이서", "shuttle", "beep test"]):
             return "shuttle"
+        jr_keywords = [
+            "음악줄넘기", "줄넘기", "2단뛰기", "2단 뛰기", "이중뛰기", "쌩쌩이",
+            "엇갈려뛰기", "엇갈려 뛰기", "앞돌려", "jump rope", "double under",
+        ]
+        if any(k in t for k in jr_keywords):
+            # Only route to warmup when the prompt exclusively asks for jump-rope stretching/warmup
+            warmup_only = any(k in t for k in ["준비운동", "스트레칭", "체조", "요가", "필라테스", "워밍업", "warmup", "stretch"])
+            main_jr_skills = any(
+                k in t for k in [
+                    "기본기", "모아뛰기", "번갈아", "구보", "스피드", "급수", "진도", "지도표",
+                    "작품", "2단", "이중", "쌩쌩이", "엇갈려", "크로스", "스텝", "30초", "60초",
+                ]
+            )
+            if warmup_only and not main_jr_skills:
+                return "warmup"
+            return "jump_rope"
         if any(k in t for k in ["준비운동", "스트레칭", "체조", "요가", "필라테스", "관절", "몸풀기", "워밍업", "warmup", "stretch"]):
             return "warmup"
         if any(k in t for k in ["릴레이", "암미트", "손미트", "1:1", "1:2", "1:3", "방족술", "선수 교대", "미트 순환"]):

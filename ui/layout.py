@@ -212,6 +212,8 @@ class MainWindow(QMainWindow):
         
         if hasattr(self, 'scheduler_tab'):
             self.scheduler_tab.save_state()
+        if hasattr(self, 'jump_rope_tab'):
+            self.jump_rope_tab.save_state()
             
         import json
         import os
@@ -546,6 +548,12 @@ class MainWindow(QMainWindow):
         btn_qw_shuttle.setStyleSheet("background-color: #d97706; color: white; font-weight: bold; padding: 4px 8px; border-radius: 5px; font-size: 12px;")
         btn_qw_shuttle.clicked.connect(lambda: self._open_platform_from_tab1("shuttle"))
         h_quick_wizards.addWidget(btn_qw_shuttle)
+
+        btn_qw_jumprope = QPushButton("🪢 음악줄넘기 마법사")
+        btn_qw_jumprope.setToolTip("음악줄넘기 전용 편집 탭(진도별 세분화·BPM 리듬·한/영 난이도)으로 바로 이동합니다.")
+        btn_qw_jumprope.setStyleSheet("background-color: #4f46e5; color: white; font-weight: bold; padding: 4px 8px; border-radius: 5px; font-size: 12px;")
+        btn_qw_jumprope.clicked.connect(lambda: self._open_platform_from_tab1("jump_rope"))
+        h_quick_wizards.addWidget(btn_qw_jumprope)
         h_quick_wizards.addStretch()
         ai_box_layout.addLayout(h_quick_wizards)
 
@@ -563,6 +571,7 @@ class MainWindow(QMainWindow):
         self.combo_ai_target_platform.addItem("🔥 [마법사 창 열기] 스텝 + 콤비네이션 연타 탭으로 전달", "combo")
         self.combo_ai_target_platform.addItem("🥊 [마법사 창 열기] 정규 스파링 라운드 탭으로 전달", "round")
         self.combo_ai_target_platform.addItem("🧘‍♂️ [마법사 창 열기] 준비운동·스트레칭 마법사로 전달", "warmup")
+        self.combo_ai_target_platform.addItem("🪢 [전용 탭 열기] 음악줄넘기 마법사 탭으로 전달", "jump_rope")
         self.combo_ai_target_platform.addItem("🏃‍♂️ [마법사 창 열기] 셔틀런 음원 마법사로 전달", "shuttle")
         self.combo_ai_target_platform.addItem("🎙️ [현재 창] 아래 일반 TTS 대본 편집창에 바로 생성", "general_tts")
         h_target_row.addWidget(self.combo_ai_target_platform, 1)
@@ -746,6 +755,13 @@ class MainWindow(QMainWindow):
         from ui.audio_editor_tab import AudioEditorTab
         self.audio_editor_tab = AudioEditorTab(main_window=self)
         self.tabs.addTab(self.audio_editor_tab, "🎵 음악 편집기")
+
+        # ----------------------------------------------------
+        # [탭 4] 음악줄넘기 마법사 (전용 편집 탭)
+        # ----------------------------------------------------
+        from ui.jump_rope_tab import JumpRopeTab
+        self.jump_rope_tab = JumpRopeTab(main_window=self)
+        self.tabs.addTab(self.jump_rope_tab, "🪢 음악줄넘기 마법사")
         
         left_layout.addWidget(self.tabs)
         
@@ -1551,6 +1567,11 @@ class MainWindow(QMainWindow):
             )
         elif target_platform == "shuttle":
             self.audio_editor_tab.open_shuttle_run_wizard()
+        elif target_platform == "jump_rope":
+            if hasattr(self, "jump_rope_tab") and self.jump_rope_tab:
+                self.tabs.setCurrentWidget(self.jump_rope_tab)
+                if user_prompt or doc_text:
+                    self.jump_rope_tab.receive_external_request(prompt=user_prompt, doc_text=doc_text)
 
     def _on_ai_generate_script(self, force_general_tts: bool = False):
         user_prompt = compose_hangul_jamo(self.txt_ai_script_prompt.toPlainText().strip()) if hasattr(self, 'txt_ai_script_prompt') else ""
@@ -1565,7 +1586,7 @@ class MainWindow(QMainWindow):
 
         # 사용자가 특정 플랫폼 창을 선택했으면 입력값이 없어도 즉시 해당 플랫폼 창 오픈 가능
         if not user_prompt and not doc_text:
-            if selected_target in ("circuit", "relay", "reaction", "combo", "round", "warmup", "shuttle"):
+            if selected_target in ("circuit", "relay", "reaction", "combo", "round", "warmup", "shuttle", "jump_rope"):
                 self._open_platform_from_tab1(selected_target)
                 return
             QMessageBox.information(
@@ -1587,7 +1608,7 @@ class MainWindow(QMainWindow):
             target_platform = AIGenerator.detect_target_platform(f"{user_prompt} {doc_text[:300]}")
 
         # 플랫폼 마법사 대상이면 즉시 해당 마법사 창을 열면서 요구사항 전달!
-        if target_platform in ("circuit", "relay", "reaction", "combo", "round", "warmup", "shuttle"):
+        if target_platform in ("circuit", "relay", "reaction", "combo", "round", "warmup", "shuttle", "jump_rope"):
             self._open_platform_from_tab1(target_platform)
             return
 
@@ -1695,6 +1716,11 @@ class MainWindow(QMainWindow):
             if hasattr(self, "scheduler_tab") and self.scheduler_tab:
                 for s in list(self.scheduler_tab.play_threads.keys()):
                     self.scheduler_tab.on_stop(s)
+        except Exception:
+            pass
+        try:
+            if hasattr(self, "jump_rope_tab") and self.jump_rope_tab:
+                self.jump_rope_tab.stop_preview()
         except Exception:
             pass
         try:

@@ -1,6 +1,6 @@
 {
-  "version": "1.9.36",
-  "release_date": "2026-12-07",
+  "version": "1.9.37",
+  "release_date": "2026-12-08",
   "app_name": "AIMaster_TTS",
-  "description": "준비운동 마법사 다크모드 글씨 가독성(종목 선택 라디오·요약·편집 버튼) 및 테마 대비 개선"
+  "description": "음악줄넘기 마법사 전용 탭 추가, 2~64박자·70~180 BPM 유연 템포 및 4/4 리듬 그루브 비트 동기화"
 }

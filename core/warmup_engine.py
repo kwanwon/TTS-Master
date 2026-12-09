@@ -2164,7 +2164,7 @@ class WarmupEngine:
         return result
 
     _BILINGUAL_EN_RE = re.compile(
-        r"([A-Za-z][A-Za-z0-9'\-\.,!\?\s]*[A-Za-z!\?]|[A-Za-z]{2,})"
+        r"((?:\d+-)?[A-Za-z][A-Za-z0-9'\-\.,!\?\s]*[A-Za-z!\?]|[A-Za-z]{2,})"
     )
 
     _RHYTHMIC_COUNT_TYPES = {

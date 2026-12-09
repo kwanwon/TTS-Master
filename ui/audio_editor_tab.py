@@ -228,6 +228,22 @@ class AudioEditorTab(QWidget):
         """)
         self.btn_warmup.setToolTip("🧘‍♂️ 도장 정통 전신 체조, 8박자 구령, 등배운동, 런지, 요가, 필라테스 등 사범 직강 준비운동 음원을 자동 생성합니다.")
         self.btn_warmup.clicked.connect(self.open_warmup_wizard)
+
+        # 🪢 음악줄넘기 전용 마법사 탭 바로가기 버튼
+        self.btn_jump_rope = QPushButton("🪢 음악줄넘기 마법사")
+        self.btn_jump_rope.setStyleSheet("""
+            QPushButton {
+                background-color: #4f46e5;
+                color: white;
+                font-weight: bold;
+                padding: 6px 12px;
+                border-radius: 4px;
+                border: 1px solid #4338ca;
+            }
+            QPushButton:hover { background-color: #4338ca; }
+        """)
+        self.btn_jump_rope.setToolTip("🪢 음악줄넘기 전용 편집 탭(진도별 세분화·BPM 비트 가이드·한/영 난이도)으로 이동합니다.")
+        self.btn_jump_rope.clicked.connect(self.open_jump_rope_tab)
         
         self.time_lbl = QLabel("00:00.0 / 00:00.0")
         self.time_lbl.setFixedWidth(120)
@@ -249,6 +265,7 @@ class AudioEditorTab(QWidget):
         player_layout.addWidget(self.btn_shuttle_run)
         player_layout.addWidget(self.btn_sparring)
         player_layout.addWidget(self.btn_warmup)
+        player_layout.addWidget(self.btn_jump_rope)
         player_layout.addWidget(self.bgm_lbl)
         player_layout.addWidget(self.time_lbl)
         player_layout.addWidget(self.slider)
@@ -1232,4 +1249,58 @@ class AudioEditorTab(QWidget):
             import traceback
             traceback.print_exc()
             QMessageBox.critical(self, "마법사 실행 오류", f"준비운동 마법사 실행 중 오류가 발생했습니다:\n{e}")
+
+    def open_jump_rope_tab(self):
+        """🪢 음악줄넘기 전용 편집 탭으로 즉시 이동"""
+        if self.main_window and hasattr(self.main_window, "jump_rope_tab") and hasattr(self.main_window, "tabs"):
+            self.main_window.tabs.setCurrentWidget(self.main_window.jump_rope_tab)
+
+    def load_wizard_timeline(self, res: dict, title: str = "음악줄넘기"):
+        """공통 마법사 생성 결과(5트랙 클립 + 마스터 오디오)를 DAW 타임라인에 적재"""
+        clips = res.get("timeline_clips", [])
+        if not clips:
+            return
+
+        if self.main_window and hasattr(self.main_window, "tabs"):
+            self.main_window.tabs.setCurrentWidget(self)
+
+        if self.timeline_view.get_timeline_data():
+            r = QMessageBox.question(
+                self, "타임라인 정리",
+                f"현재 타임라인에 기존 클립들이 있습니다.\n기존 클립을 모두 지우고 새 {title} 음원으로 교체하시겠습니까?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes
+            )
+            if r == QMessageBox.StandardButton.Yes:
+                self.timeline_view.clear_all()
+
+        self.timeline_view.blockSignals(True)
+        for c in clips:
+            self.timeline_view.add_clip(
+                c["text"],
+                c["file"],
+                c["time"],
+                c["track"],
+                c["duration"],
+                vol_db=c.get("vol", 0.0)
+            )
+        self.timeline_view.blockSignals(False)
+        if hasattr(self.timeline_view, "_ensure_duration_for_clips"):
+            self.timeline_view._ensure_duration_for_clips()
+
+        self.bgm_length = res.get("total_duration_sec", 60.0)
+        self.current_time = 0.0
+        self.last_suggested_filename = res.get("suggested_filename", "")
+        self.update_ui_time()
+
+        self._apply_wizard_master_audio(res.get("master_audio_path", ""))
+        self.cb_lock_clips.setChecked(True)
+
+        routine_name = res.get("routine_name", title)
+        QMessageBox.information(
+            self, "로드 완료",
+            f"🎉 [{routine_name}] 트랙이 타임라인에 완벽히 로드되었습니다!\n"
+            "트랙 1: 배경음악(BGM) | 트랙 2: 신호음 | 트랙 3: 지도 멘트 | 트랙 4: 박자·구령 | 트랙 5: 리듬비트·숨고르기\n\n"
+            "[▶️ 재생] 버튼을 눌러 소리를 확인해 보세요."
+        )
 
