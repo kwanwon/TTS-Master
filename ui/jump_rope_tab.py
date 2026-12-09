@@ -276,6 +276,13 @@ class JumpRopeSynthThread(QThread):
                 is_male = True
             en_voice = "en-US-GuyNeural" if is_male else "en-US-JennyNeural"
 
+            valid_bgm = [p for p in self.bgm_paths if os.path.exists(p)]
+            bgm_total_sec = 0.0
+            for bp in valid_bgm:
+                bgm_total_sec += JumpRopeEngine._probe_audio_duration_sec(bp)
+            if bgm_total_sec > 0.0 and not self.params.get("bgm_total_duration_sec"):
+                self.params["bgm_total_duration_sec"] = round(bgm_total_sec, 2)
+
             sched = JumpRopeEngine.build_timeline_events(self.params)
             events = sched.get("events", [])
             if not events:
@@ -284,6 +291,7 @@ class JumpRopeSynthThread(QThread):
 
             os.makedirs(os.path.join("projects", "temp_tts"), exist_ok=True)
             voice_cache: Dict[str, str] = {}
+            dur_cache: Dict[str, float] = {}
             voice_events = [
                 ev
                 for ev in events
@@ -315,7 +323,7 @@ class JumpRopeSynthThread(QThread):
 
                 grid_slot_ms = (
                     int(round(float(ev.get("grid_slot_sec", 0.0) or 0.0) * 1000.0 * 0.94))
-                    if ev.get("grid_locked")
+                    if (ev.get("grid_locked") and ev_type in ("count", "pre_cue"))
                     else 0
                 )
                 cache_key = (
@@ -355,16 +363,23 @@ class JumpRopeSynthThread(QThread):
                                 if len(seg) > grid_slot_ms:
                                     seg = seg[:grid_slot_ms].fade_out(min(25, len(seg) // 4))
                                 seg.export(v_path, format="wav")
+                            dur_cache[v_path] = round(len(seg) / 1000.0, 2)
                         except Exception:
                             pass
                     voice_cache[cache_key] = v_path
                     ev["sound_file"] = v_path
 
-                if ev.get("sound_file") and os.path.exists(ev["sound_file"]):
-                    try:
-                        ev["duration"] = round(len(AudioSegment.from_file(ev["sound_file"])) / 1000.0, 2)
-                    except Exception:
-                        pass
+                sf_p = ev.get("sound_file", "")
+                if sf_p and os.path.exists(sf_p):
+                    if sf_p in dur_cache:
+                        ev["duration"] = dur_cache[sf_p]
+                    else:
+                        try:
+                            d_sec = round(len(AudioSegment.from_file(sf_p)) / 1000.0, 2)
+                            dur_cache[sf_p] = d_sec
+                            ev["duration"] = d_sec
+                        except Exception:
+                            pass
 
                 pct = 10 + int(45 * (idx + 1) / max(1, total_v))
                 self.progress.emit(pct, f"구령 합성 중... ({idx + 1}/{total_v})")
@@ -375,10 +390,15 @@ class JumpRopeSynthThread(QThread):
                     full_p = os.path.join("effects", s_file)
                     if os.path.exists(full_p):
                         ev["sound_file"] = full_p
-                        try:
-                            ev["duration"] = round(len(AudioSegment.from_file(full_p)) / 1000.0, 2)
-                        except Exception:
-                            pass
+                        if full_p in dur_cache:
+                            ev["duration"] = dur_cache[full_p]
+                        else:
+                            try:
+                                d_sec = round(len(AudioSegment.from_file(full_p)) / 1000.0, 2)
+                                dur_cache[full_p] = d_sec
+                                ev["duration"] = d_sec
+                            except Exception:
+                                pass
 
             bgm_vol_pct = self.params.get("bgm_vol_pct", 60)
             voice_vol_pct = self.params.get("voice_vol_pct", 105)
@@ -392,7 +412,6 @@ class JumpRopeSynthThread(QThread):
             voice_vol_db = _vol_pct_to_db(voice_vol_pct)
             beat_vol_db = _vol_pct_to_db(beat_vol_pct)
             sig_vol_db = _vol_pct_to_db(sig_vol_pct)
-            valid_bgm = [p for p in self.bgm_paths if os.path.exists(p)]
 
             if export_mode == "folder_mp3":
                 self._export_stage_folder_mp3s(
@@ -412,8 +431,12 @@ class JumpRopeSynthThread(QThread):
                 return
 
             events, duck_segments, beat_windows, total_duration_sec = JumpRopeEngine.cascade_realign_events(
-                events, trans_gap_sec=0.45
+                events,
+                trans_gap_sec=0.45,
+                start_offset_sec=float(sched.get("start_offset_sec", 1.0) or 1.0),
             )
+            if (self.params.get("bgm_fill_to_end") or self.params.get("bgm_full_8beat_mode")) and bgm_total_sec > total_duration_sec:
+                total_duration_sec = round(bgm_total_sec, 2)
             total_duration_ms = int(total_duration_sec * 1000)
 
             self.progress.emit(60, "배경음악(BGM) · 리듬 비트 가이드 믹싱 중...")
@@ -450,25 +473,28 @@ class JumpRopeSynthThread(QThread):
                 master_canvas = master_canvas.overlay(beat_seg, position=0)
 
             self.progress.emit(75, "최종 음원 통합 마스터링 중...")
+            seg_cache: Dict[str, AudioSegment] = {}
             for idx, ev in enumerate(events):
                 f_path = ev.get("sound_file", "")
                 if not f_path or not os.path.exists(f_path):
                     continue
                 try:
-                    clip_seg = AudioSegment.from_file(f_path)
+                    clip_seg = seg_cache.get(f_path)
+                    if clip_seg is None:
+                        clip_seg = AudioSegment.from_file(f_path)
+                        seg_cache[f_path] = clip_seg
                     target_db = (
                         voice_vol_db
                         if ev["type"] in ("voice", "count", "pre_cue", "next_voice")
                         else sig_vol_db
                     )
-                    if target_db != 0:
-                        clip_seg = clip_seg + target_db
+                    seg_to_mix = clip_seg + target_db if target_db != 0 else clip_seg
                     ins_ms = int(ev["time"] * 1000)
-                    if ins_ms + len(clip_seg) > len(master_canvas):
+                    if ins_ms + len(seg_to_mix) > len(master_canvas):
                         master_canvas = master_canvas + AudioSegment.silent(
-                            duration=(ins_ms + len(clip_seg)) - len(master_canvas)
+                            duration=(ins_ms + len(seg_to_mix)) - len(master_canvas)
                         )
-                    master_canvas = master_canvas.overlay(clip_seg, position=ins_ms)
+                    master_canvas = master_canvas.overlay(seg_to_mix, position=ins_ms)
                 except Exception:
                     pass
                 p = 75 + int(20 * (idx + 1) / max(1, len(events)))
@@ -766,17 +792,17 @@ class JumpRopeSingleTranslateWorker(QThread):
 
 
 class BGMDetectBPMThread(QThread):
-    """Detects BGM BPM in the background without blocking UI."""
+    """Detects BGM BPM, first beat, and duration in the background without blocking UI."""
 
-    detected = pyqtSignal(object)
+    detected = pyqtSignal(dict)
 
     def __init__(self, file_path: str, parent=None):
         super().__init__(parent)
         self.file_path = file_path
 
     def run(self):
-        bpm = JumpRopeEngine.detect_bgm_bpm(self.file_path)
-        self.detected.emit(bpm)
+        info = JumpRopeEngine.detect_bgm_beat_grid(self.file_path)
+        self.detected.emit(info)
 
 
 class JumpRopeMoveEditDialog(QDialog):
@@ -975,6 +1001,9 @@ class JumpRopeTab(QWidget):
         self._curriculum_source_name: str = ""
         self._loaded_doc_text: str = ""
         self._detected_bgm_bpm: Optional[int] = None
+        self._bgm_first_beat_sec: float = 0.0
+        self._bgm_total_duration_sec: float = 0.0
+        self._preset_full_bgm_mode: bool = False
         self._updating_ui: bool = False
         self._initializing: bool = True
         self._preview_wav_path: str = ""
@@ -1326,6 +1355,13 @@ class JumpRopeTab(QWidget):
         self.chk_ducking.setChecked(True)
         self.chk_ducking.toggled.connect(lambda: self._autosave_state())
 
+        self.chk_bgm_fill_end = QCheckBox("🔁 브금 끝까지 8박자 채우기")
+        self.chk_bgm_fill_end.setChecked(True)
+        self.chk_bgm_fill_end.setToolTip(
+            "배경음악(BGM) 길이가 루틴보다 길면, 곡이 끝날 때까지 감지된 BPM 속도에 맞춰 8박자 구령을 계속 이어줍니다."
+        )
+        self.chk_bgm_fill_end.toggled.connect(lambda: self._autosave_and_refresh_summary())
+
         self.chk_bgm_split_mp3 = QCheckBox("진도별 MP3에도 BGM 입히기")
         self.chk_bgm_split_mp3.setChecked(True)
         self.chk_bgm_split_mp3.toggled.connect(lambda: self._autosave_state())
@@ -1333,6 +1369,7 @@ class JumpRopeTab(QWidget):
         row_bgm.addWidget(btn_add_bgm)
         row_bgm.addWidget(btn_clr_bgm)
         row_bgm.addWidget(self.lbl_bgm, 1)
+        row_bgm.addWidget(self.chk_bgm_fill_end)
         row_bgm.addWidget(self.chk_ducking)
         row_bgm.addWidget(self.chk_bgm_split_mp3)
         l_opt.addLayout(row_bgm)
@@ -1662,7 +1699,12 @@ class JumpRopeTab(QWidget):
 
     def _apply_preset_internal(self, pkey: str):
         pdata = JR_PRESETS[pkey]
-        self.current_stages = copy.deepcopy(DEFAULT_JR_STAGES)
+        if pdata.get("custom_stages"):
+            self.current_stages = copy.deepcopy(pdata["custom_stages"])
+        else:
+            self.current_stages = copy.deepcopy(DEFAULT_JR_STAGES)
+        self._preset_full_bgm_mode = bool(pdata.get("bgm_full_8beat_mode", False))
+
         m_dict = JumpRopeEngine.get_movement_dict()
         target_ids = list(pdata.get("movement_ids", []))
         target_set = set(target_ids)
@@ -1673,23 +1715,52 @@ class JumpRopeTab(QWidget):
                 m = copy.deepcopy(m_dict[mid])
                 m["enabled"] = True
                 new_moves.append(m)
-        for m in MASTER_JR_MOVEMENTS:
-            if m["id"] not in target_set:
-                mc = copy.deepcopy(m)
-                mc["enabled"] = False
-                new_moves.append(mc)
+        if not pdata.get("custom_stages"):
+            for m in MASTER_JR_MOVEMENTS:
+                if m["id"] not in target_set and not m["id"].startswith("jr_tue_"):
+                    mc = copy.deepcopy(m)
+                    mc["enabled"] = False
+                    new_moves.append(mc)
 
         self.current_movements = new_moves
         self._rebuild_stage_checkboxes(pdata.get("stages", []))
         self.lbl_preset_desc.setText(pdata.get("description_kr", ""))
-        self.lbl_curriculum_badge.setText(
-            "📌 현재 구성: 기본 음악줄넘기 진도 (0.줄잡기 ➔ 1.몸풀기 ➔ 2.기본기 ➔ 3.응용 ➔ 4.고난도 ➔ 5.마무리)"
-        )
+        if pkey == "jr_tuesday_grade_practice":
+            self.lbl_curriculum_badge.setText(
+                "📌 현재 구성: <급수줄넘기 연습> 화요일 실전 루틴 (1분30초 연습 × 5 · 1분 휴식 × 4)"
+            )
+        elif pkey == "jr_bgm_full_8beat":
+            self.lbl_curriculum_badge.setText(
+                "📌 현재 구성: BGM 풀곡 8박자 자동 생성 (곡 속도 자동 맞춤 · 끝까지 8박자)"
+            )
+        else:
+            self.lbl_curriculum_badge.setText(
+                "📌 현재 구성: 기본 음악줄넘기 진도 (0.줄잡기 ➔ 1.몸풀기 ➔ 2.기본기 ➔ 3.응용 ➔ 4.고난도 ➔ 5.마무리)"
+            )
+
+        if "signal_type" in pdata:
+            s_idx = self.combo_signal.findData(pdata["signal_type"])
+            if s_idx >= 0:
+                self.combo_signal.setCurrentIndex(s_idx)
+        else:
+            s_idx = self.combo_signal.findData("next_voice")
+            if s_idx >= 0:
+                self.combo_signal.setCurrentIndex(s_idx)
+
+        if "use_beat_guide" in pdata:
+            self.chk_beat_guide.setChecked(bool(pdata["use_beat_guide"]))
+        if "bgm_fill_to_end" in pdata:
+            self.chk_bgm_fill_end.setChecked(bool(pdata["bgm_fill_to_end"]))
 
         bpm = int(pdata.get("default_bpm", 120))
         self.slider_tempo.setValue(bpm)
         self._sync_quick_bpm_buttons(bpm)
         self.update_cue_defaults()
+
+        if "start_cue" in pdata:
+            self.txt_start_cue.setText(pdata["start_cue"])
+        if "end_cue" in pdata:
+            self.txt_end_cue.setText(pdata["end_cue"])
 
     def on_language_changed(self):
         self._update_lang_sample_label()
@@ -2212,7 +2283,7 @@ class JumpRopeTab(QWidget):
         enabled = [m for m in self.current_movements if m.get("enabled", True)]
         bpm = max(70, min(180, self.slider_tempo.value()))
         est_sec = 0.0
-        if enabled:
+        if enabled or self._preset_full_bgm_mode:
             sched = JumpRopeEngine.build_timeline_events({
                 "language": self.get_current_lang(),
                 "lang_order": self.get_current_lang_order(),
@@ -2223,7 +2294,11 @@ class JumpRopeTab(QWidget):
                 "use_pre_cue": self.chk_pre_cue.isChecked(),
                 "recovery_mode": self.combo_recovery.currentData() or "guide",
                 "signal_type": self.combo_signal.currentData() or "next_voice",
-                "include_start_end": True,
+                "include_start_end": not self._preset_full_bgm_mode,
+                "bgm_full_8beat_mode": self._preset_full_bgm_mode,
+                "bgm_fill_to_end": self.chk_bgm_fill_end.isChecked() and bool(self.bgm_paths),
+                "bgm_total_duration_sec": self._bgm_total_duration_sec,
+                "bgm_first_beat_sec": self._bgm_first_beat_sec,
                 "start_cue": compose_hangul_jamo(self.txt_start_cue.text().strip()),
                 "end_cue": compose_hangul_jamo(self.txt_end_cue.text().strip()),
                 "stages": self.current_stages,
@@ -2254,6 +2329,10 @@ class JumpRopeTab(QWidget):
                 self.bgm_paths.append(fp)
                 if added_first is None:
                     added_first = fp
+        self._bgm_total_duration_sec = round(
+            sum(JumpRopeEngine._probe_audio_duration_sec(p) for p in self.bgm_paths if os.path.exists(p)),
+            2,
+        )
         self._update_bgm_label()
         self._autosave_state()
         if added_first:
@@ -2261,12 +2340,26 @@ class JumpRopeTab(QWidget):
             self._bpm_worker.detected.connect(self._on_bgm_bpm_detected)
             self._bpm_worker.start()
 
-    def _on_bgm_bpm_detected(self, bpm_val):
+    def _on_bgm_bpm_detected(self, info: dict):
+        if not isinstance(info, dict):
+            return
+        bpm_val = info.get("bpm")
+        first_beat = float(info.get("first_beat_sec", 0.0) or 0.0)
+        dur_val = float(info.get("duration_sec", 0.0) or 0.0)
+        self._bgm_first_beat_sec = first_beat
+        if dur_val > 0.0 and self._bgm_total_duration_sec <= 0.0:
+            self._bgm_total_duration_sec = round(dur_val, 2)
         if bpm_val is not None:
-            self._detected_bgm_bpm = int(bpm_val)
+            self._detected_bgm_bpm = max(70, min(180, int(bpm_val)))
             self.btn_apply_bgm_bpm.setText(f"⚡ 음악 {self._detected_bgm_bpm} BPM 맞추기")
             self.btn_apply_bgm_bpm.setVisible(True)
-            self.lbl_status.setText(f"🎵 배경음악 템포가 약 {self._detected_bgm_bpm} BPM으로 감지되었습니다.")
+            self.slider_tempo.setValue(self._detected_bgm_bpm)
+            mm, ss = divmod(int(round(self._bgm_total_duration_sec)), 60)
+            self.lbl_status.setText(
+                f"🎵 배경음악 {self._detected_bgm_bpm} BPM 자동 맞춤 · 곡 길이 {mm}분 {ss}초 (끝까지 8박자 준비됨)"
+            )
+            self._update_summary_label()
+            self._autosave_state()
 
     def _on_apply_detected_bpm(self):
         if self._detected_bgm_bpm:
@@ -2278,11 +2371,17 @@ class JumpRopeTab(QWidget):
             self.lbl_bgm.setText("배경음악: 미지정 (리듬 비트·구령만 출력)")
             self.btn_apply_bgm_bpm.setVisible(False)
             self._detected_bgm_bpm = None
+            self._bgm_first_beat_sec = 0.0
+            self._bgm_total_duration_sec = 0.0
         else:
             names = ", ".join(os.path.basename(f) for f in self.bgm_paths[:2])
             if len(self.bgm_paths) > 2:
                 names += f" 외 {len(self.bgm_paths) - 2}곡"
-            self.lbl_bgm.setText(f"🎶 BGM {len(self.bgm_paths)}곡: {names}")
+            dur_note = ""
+            if self._bgm_total_duration_sec > 0:
+                mm, ss = divmod(int(round(self._bgm_total_duration_sec)), 60)
+                dur_note = f" ({mm}:{ss:02d})"
+            self.lbl_bgm.setText(f"🎶 BGM {len(self.bgm_paths)}곡{dur_note}: {names}")
         self._update_summary_label()
 
     def clear_bgm(self):
@@ -2313,6 +2412,8 @@ class JumpRopeTab(QWidget):
             "voice_vol_pct": self.slider_voice.value(),
             "beat_vol_pct": self.slider_beat.value(),
             "auto_ducking": self.chk_ducking.isChecked(),
+            "bgm_fill_to_end": self.chk_bgm_fill_end.isChecked(),
+            "bgm_full_8beat_mode": self._preset_full_bgm_mode,
             "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
             "start_cue": self.txt_start_cue.text().strip(),
             "end_cue": self.txt_end_cue.text().strip(),
@@ -2477,6 +2578,10 @@ class JumpRopeTab(QWidget):
 
             if "bgm_paths" in data:
                 self.bgm_paths = [p for p in data["bgm_paths"] if p]
+                self._bgm_total_duration_sec = round(
+                    sum(JumpRopeEngine._probe_audio_duration_sec(p) for p in self.bgm_paths if os.path.exists(p)),
+                    2,
+                )
                 self._update_bgm_label()
             if "bgm_vol_pct" in data:
                 self.slider_bgm.setValue(int(data["bgm_vol_pct"]))
@@ -2486,6 +2591,9 @@ class JumpRopeTab(QWidget):
                 self.slider_beat.setValue(int(data["beat_vol_pct"]))
             if "auto_ducking" in data:
                 self.chk_ducking.setChecked(bool(data["auto_ducking"]))
+            if "bgm_fill_to_end" in data:
+                self.chk_bgm_fill_end.setChecked(bool(data["bgm_fill_to_end"]))
+            self._preset_full_bgm_mode = bool(data.get("bgm_full_8beat_mode", False))
             if "bgm_on_split_mp3" in data:
                 self.chk_bgm_split_mp3.setChecked(bool(data["bgm_on_split_mp3"]))
             if "start_cue" in data:
@@ -2557,6 +2665,10 @@ class JumpRopeTab(QWidget):
             "beat_vol_pct": self.slider_beat.value(),
             "signal_vol_pct": 95,
             "auto_ducking": self.chk_ducking.isChecked(),
+            "bgm_fill_to_end": self.chk_bgm_fill_end.isChecked() and bool(self.bgm_paths),
+            "bgm_full_8beat_mode": self._preset_full_bgm_mode,
+            "bgm_total_duration_sec": self._bgm_total_duration_sec,
+            "bgm_first_beat_sec": self._bgm_first_beat_sec,
             "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
             "duck_db": -12.0,
             "include_start_end": include_start_end,
@@ -2656,7 +2768,11 @@ class JumpRopeTab(QWidget):
             self._export_folder_dest = out_dir
             export_mode = "folder_mp3"
 
-        params = self._build_synth_params(enabled, export_mode=export_mode, include_start_end=True)
+        params = self._build_synth_params(
+            enabled,
+            export_mode=export_mode,
+            include_start_end=(not self._preset_full_bgm_mode),
+        )
         if export_mode == "folder_mp3":
             params["output_folder"] = self._export_folder_dest
 

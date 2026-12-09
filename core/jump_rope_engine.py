@@ -90,6 +90,12 @@ JR_CADENCE_LABELS: Dict[str, str] = {
     "reps_30": "30회 연속 카운트",
     "speed_30s": "30초 스피드 측정",
     "speed_60s": "60초 스피드 측정",
+    "practice_60s": "1분 연습 타이머 (휘슬 + 30초·10초 알림)",
+    "practice_90s": "1분 30초 연습 타이머 (휘슬 + 45초·30초·10초 알림)",
+    "practice_120s": "2분 연습 타이머 (휘슬 + 1분·30초·10초 알림)",
+    "rest_30s": "30초 휴식 타이머 (10초 전 준비)",
+    "rest_60s": "1분 휴식 타이머 (15초·5초 전 준비)",
+    "rest_90s": "1분 30초 휴식 타이머 (15초·5초 전 준비)",
     "hold_15s": "15초 스트레칭 유지",
     "breathing": "심호흡 마무리",
     "cue_only": "안내·자세 멘트만",
@@ -980,6 +986,219 @@ MASTER_JR_MOVEMENTS: List[Dict[str, Any]] = [
         en_only_2="Raise your arms, breathe in deep, and breathe out slow!",
         short_en_only_1="Breathe in, out!",
     ),
+    # =========================================================================
+    # 6. 급수줄넘기 연습 루틴 (화요일 도장 현장 실전 대본)
+    # =========================================================================
+    _jr_mv(
+        "jr_tue_grade_1", "stage_tue_1",
+        "급수 1번 연습 (1분 30초)", "Grade Practice #1 (1m 30s)",
+        "급수 1번 시작!",
+        "급수 1번 시작! Grade one, start!",
+        "급수 1번 시작! First grade target, begin!",
+        "급수 1번 연습 시작! Focus on your first target, go!",
+        "Grade one practice! Begin!",
+        "First grade practice target! Focus and begin!",
+        "급수 1번 시작!",
+        "급수 1번! Grade one!",
+        "급수 1번! Start!",
+        "급수 1번 시작! Grade one go!",
+        "Grade one, start!",
+        "First target, begin!",
+        cadence_type="practice_90s", default_bpm=118,
+        keywords=["급수 1번", "급수1번"],
+        en_only_1="Grade one, start!",
+        en_only_2="First grade target! Start jumping!",
+        short_en_only_1="Grade one!",
+    ),
+    _jr_mv(
+        "jr_tue_rest_1", "stage_tue_1",
+        "1차 휴식 (1분)", "Rest Break #1 (1m)",
+        "바로! 휴식입니다. 자기 자리에 앉아서 휴식해 주세요.",
+        "바로! 휴식! Sit in your spot and rest!",
+        "바로 휴식입니다! 자기 자리에 앉아서 쉬어요! Have a seat and rest!",
+        "바로! 휴식입니다! 자기 자리에 앉아서 숨을 고르세요! Sit at your spot and rest.",
+        "Stop and rest! Have a seat in your spot and relax.",
+        "Time! Rest break now—sit comfortably in your own spot.",
+        "바로! 휴식!",
+        "바로 휴식! Sit and rest!",
+        "휴식! Sit in your spot!",
+        "휴식 시간! Sit and rest!",
+        "Sit down and rest!",
+        "Rest break! Sit in your spot!",
+        cadence_type="rest_60s", default_bpm=100,
+        keywords=["휴식 1", "자리에 앉아서 휴식"],
+        en_only_1="Stop! Sit and rest!",
+        en_only_2="Rest break! Sit in your spot and rest!",
+        short_en_only_1="Rest!",
+    ),
+    _jr_mv(
+        "jr_tue_grade_2", "stage_tue_1",
+        "급수 2번 연습 (1분 30초)", "Grade Practice #2 (1m 30s)",
+        "급수 2번 시작!",
+        "급수 2번 시작! Grade two, start!",
+        "급수 2번 시작! Second grade target, begin!",
+        "급수 2번 연습 시작! Steady pace for target two, go!",
+        "Grade two practice! Begin!",
+        "Second grade practice target! Stay steady and begin!",
+        "급수 2번 시작!",
+        "급수 2번! Grade two!",
+        "급수 2번! Start!",
+        "급수 2번 시작! Grade two go!",
+        "Grade two, start!",
+        "Second target, begin!",
+        cadence_type="practice_90s", default_bpm=118,
+        keywords=["급수 2번", "급수2번"],
+        en_only_1="Grade two, start!",
+        en_only_2="Second grade target! Start jumping!",
+        short_en_only_1="Grade two!",
+    ),
+    _jr_mv(
+        "jr_tue_rest_2", "stage_tue_1",
+        "2차 휴식 (1분)", "Rest Break #2 (1m)",
+        "바로! 휴식입니다. 자기 자리에 앉아서 휴식해 주세요.",
+        "바로! 휴식! Sit in your spot and rest!",
+        "바로 휴식입니다! 자기 자리에 앉아서 쉬어요! Have a seat and rest!",
+        "바로! 휴식입니다! 자기 자리에 앉아서 숨을 고르세요! Sit at your spot and rest.",
+        "Stop and rest! Have a seat in your spot and catch your breath.",
+        "Time! Second rest break—sit calmly in your spot and breathe.",
+        "바로! 휴식!",
+        "바로 휴식! Sit and rest!",
+        "휴식! Sit in your spot!",
+        "휴식 시간! Sit and rest!",
+        "Sit down and rest!",
+        "Rest break! Sit in your spot!",
+        cadence_type="rest_60s", default_bpm=100,
+        keywords=["휴식 2"],
+        en_only_1="Stop! Sit and rest!",
+        en_only_2="Rest break! Sit in your spot and catch your breath!",
+        short_en_only_1="Rest!",
+    ),
+    _jr_mv(
+        "jr_tue_grade_3", "stage_tue_1",
+        "급수 3번 연습 (1분 30초)", "Grade Practice #3 (1m 30s)",
+        "급수 3번 시작!",
+        "급수 3번 시작! Grade three, start!",
+        "급수 3번 시작! Third grade target, begin!",
+        "급수 3번 연습 시작! Give your best on target three, go!",
+        "Grade three practice! Begin!",
+        "Third grade practice target! Focus up and begin!",
+        "급수 3번 시작!",
+        "급수 3번! Grade three!",
+        "급수 3번! Start!",
+        "급수 3번 시작! Grade three go!",
+        "Grade three, start!",
+        "Third target, begin!",
+        cadence_type="practice_90s", default_bpm=118,
+        keywords=["급수 3번", "급수3번"],
+        en_only_1="Grade three, start!",
+        en_only_2="Third grade target! Start jumping!",
+        short_en_only_1="Grade three!",
+    ),
+    _jr_mv(
+        "jr_tue_rest_3", "stage_tue_1",
+        "3차 휴식 (1분)", "Rest Break #3 (1m)",
+        "바로! 휴식입니다. 자기 자리에 앉아서 휴식해 주세요.",
+        "바로! 휴식! Sit in your spot and rest!",
+        "바로 휴식입니다! 자기 자리에 앉아서 쉬어요! Have a seat and rest!",
+        "바로! 휴식입니다! 자기 자리에 앉아서 숨을 고르세요! Sit at your spot and rest.",
+        "Stop and rest! Have a seat in your spot and recover.",
+        "Time! Take your third rest—sit comfortably in your spot.",
+        "바로! 휴식!",
+        "바로 휴식! Sit and rest!",
+        "휴식! Sit in your spot!",
+        "휴식 시간! Sit and rest!",
+        "Sit down and rest!",
+        "Rest break! Sit in your spot!",
+        cadence_type="rest_60s", default_bpm=100,
+        keywords=["휴식 3"],
+        en_only_1="Stop! Sit and rest!",
+        en_only_2="Rest break! Sit in your spot and recover!",
+        short_en_only_1="Rest!",
+    ),
+    _jr_mv(
+        "jr_tue_save_goal", "stage_tue_2",
+        "다음 주 목표 저장 안내", "Save Next Week's Goal",
+        "목표를 이룬 친구들은 다음 주의 목표를 머릿속에 저장해 주세요.",
+        "목표 이룬 친구들, 다음 주 목표 저장! Remember your goal for next week!",
+        "목표를 이뤘다면 다음 주 목표를 머릿속에 꼭 저장해 주세요! Lock next week's goal in your mind!",
+        "목표 달성 친구들은 다음 주 목표를 기억해 주세요! Keep your next week goal in mind!",
+        "If you met your goal, lock your goal for next week in your mind!",
+        "If you achieved today's target, save your new goal for next week right in your mind!",
+        "다음 주 목표 머릿속에 저장!",
+        "목표 저장! Save your next goal!",
+        "목표 기억! Lock your goal!",
+        "다음 주 목표 저장! Save next goal!",
+        "Remember your goal for next week!",
+        "Lock in next week's goal!",
+        cadence_type="cue_only", default_bpm=100, wait_after_sec=2.0,
+        keywords=["목표를 이룬", "머릿속에 저장", "다음주의 목표"],
+        en_only_1="Remember your next goal!",
+        en_only_2="If you hit your goal, remember your new goal for next week!",
+        short_en_only_1="Save your goal!",
+    ),
+    _jr_mv(
+        "jr_tue_free_practice", "stage_tue_2",
+        "부족한 부분 집중 자유연습 (1분 30초)", "Focused Free Practice (1m 30s)",
+        "자유연습 시간을 드리겠습니다. 자신의 급수줄넘기 중 안 되는 부분을 집중 연습해 주세요. 시작!",
+        "자유연습 시작! Practice your hardest skill right now!",
+        "자유연습 시간입니다! 안 되는 부분을 집중해서 연습하세요! Focus on the part you need most. Begin!",
+        "자유연습 시작! 부족한 동작을 집중 연습하세요! Free practice—work on your tricky skill now!",
+        "Free practice time! Focus on the skill you want to improve most. Begin!",
+        "Time for focused free practice! Drill the exact grade skill you find trickiest—ready, begin!",
+        "자유연습 시작!",
+        "자유연습! Free practice!",
+        "집중 자유연습! Drill your weak spot!",
+        "자유연습 시작! Free practice go!",
+        "Free practice time! Begin!",
+        "Drill your tricky skill!",
+        cadence_type="practice_90s", default_bpm=118,
+        keywords=["자유연습", "안되는 부분", "집중 연습"],
+        en_only_1="Free practice time! Go!",
+        en_only_2="Free practice! Work on your hardest jump rope skill!",
+        short_en_only_1="Free practice!",
+    ),
+    _jr_mv(
+        "jr_tue_rest_4", "stage_tue_2",
+        "4차 휴식 (1분)", "Rest Break #4 (1m)",
+        "바로! 휴식입니다. 자기 자리에 앉아서 휴식해 주세요.",
+        "바로! 휴식! Sit in your spot and rest!",
+        "바로 휴식입니다! 자기 자리에 앉아서 쉬어요! Have a seat and rest!",
+        "바로! 휴식입니다! 자기 자리에 앉아서 숨을 고르세요! Sit at your spot and rest.",
+        "Stop and rest! Sit in your spot and get ready for the final round.",
+        "Time! Final rest before our last practice round—sit in your spot and breathe.",
+        "바로! 휴식!",
+        "바로 휴식! Sit and rest!",
+        "휴식! Sit in your spot!",
+        "휴식 시간! Sit and rest!",
+        "Sit and rest for the last round!",
+        "Rest break before final round!",
+        cadence_type="rest_60s", default_bpm=100,
+        keywords=["휴식 4"],
+        en_only_1="Stop! Sit and rest!",
+        en_only_2="Rest break! Sit in your spot before the final round!",
+        short_en_only_1="Rest!",
+    ),
+    _jr_mv(
+        "jr_tue_final_practice", "stage_tue_3",
+        "마지막 자율 선택 연습 (1분 30초)", "Final Choice Practice (1m 30s)",
+        "마지막 연습 시간입니다. 방금과 같은 줄넘기를 연습해도 되며 다른 번호의 급수줄넘기를 연습하는 시간을 드리겠습니다. 준비, 시작!",
+        "마지막 연습 시작! Same skill or a new grade skill—begin!",
+        "마지막 연습 시간입니다! 같은 동작이나 다른 급수 동작을 자유롭게 연습하세요! Final practice—same skill or another grade! Ready, go!",
+        "마지막 연습! 방금 동작 또는 다른 급수 줄넘기를 연습하세요! Last practice round—choose your grade skill and begin!",
+        "Final practice time! Practice the same skill or try another grade skill—ready, begin!",
+        "This is your final practice round! Stick with the same skill or challenge another grade level—ready, begin!",
+        "마지막 연습 시작!",
+        "마지막 연습! Final practice!",
+        "마지막 연습! Pick your skill!",
+        "마지막 연습 시작! Final round go!",
+        "Final practice! Ready, begin!",
+        "Choose your skill and go!",
+        cadence_type="practice_90s", default_bpm=118,
+        keywords=["마지막 연습", "다른 번호", "방금과 같은"],
+        en_only_1="Final practice! Ready, go!",
+        en_only_2="Final practice round! Same skill or another grade—begin!",
+        short_en_only_1="Final practice!",
+    ),
 ]
 
 
@@ -1050,6 +1269,46 @@ JR_PRESETS: Dict[str, Dict[str, Any]] = {
             "jr_cool_calf_l", "jr_cool_calf_r", "jr_cool_breathing",
         ],
         "default_bpm": 118,
+    },
+    "jr_tuesday_grade_practice": {
+        "name_kr": "🏆 [급수줄넘기 연습 · 화요일] 목표 1~3번 + 자유연습 + 마무리 (1분30초·휴식1분)",
+        "description_kr": "화요일 급수줄넘기 실전 대본 (1분30초 연습 × 5 + 1분 휴식 × 4 + 시작/목표저장/마무리 안내 자동 타이머)",
+        "custom_stages": [
+            {"id": "stage_tue_1", "title": "1. 급수 목표 이루기 (1~3번)", "folder": "01_급수목표연습", "default_bpm": 118},
+            {"id": "stage_tue_2", "title": "2. 목표 저장 · 집중 자유연습", "folder": "02_자유연습", "default_bpm": 118},
+            {"id": "stage_tue_3", "title": "3. 마지막 선택 연습 · 마무리", "folder": "03_마지막연습", "default_bpm": 118},
+        ],
+        "stages": ["stage_tue_1", "stage_tue_2", "stage_tue_3"],
+        "movement_ids": [
+            "jr_tue_grade_1", "jr_tue_rest_1",
+            "jr_tue_grade_2", "jr_tue_rest_2",
+            "jr_tue_grade_3", "jr_tue_rest_3",
+            "jr_tue_save_goal", "jr_tue_free_practice", "jr_tue_rest_4",
+            "jr_tue_final_practice",
+        ],
+        "start_cue": (
+            "급수줄넘기 연습을 시작하겠습니다. 자신의 급수를 맞추어 연습하면 됩니다. "
+            "첫 번째 연습은 저번 주 목표 이루기입니다. 목표를 이뤘을 시 앉아 주시면 됩니다. "
+            "목표가 없거나 까먹었을 때는 최대한 많이 해주시면 됩니다. 최대 개수는 100개입니다."
+        ),
+        "end_cue": (
+            "바로! 급수줄넘기 연습이 끝났습니다. "
+            "사범님께 자신의 급수줄넘기 목표를 한 번씩 말씀해 주시길 바랍니다."
+        ),
+        "signal_type": "none",
+        "use_beat_guide": False,
+        "default_bpm": 118,
+    },
+    "jr_bgm_full_8beat": {
+        "name_kr": "🎵 [BGM 풀곡 8박자] 넣은 브금 속도에 맞춰 곡 끝까지 8박자 구령",
+        "description_kr": "배경음악(BGM)을 넣으면 속도(BPM)와 첫 박자를 자동 감지해 곡이 끝날 때까지 8박자 구령과 리듬을 이어갑니다.",
+        "stages": ["stage_2_basics"],
+        "movement_ids": ["jr_basic_two_foot"],
+        "bgm_full_8beat_mode": True,
+        "bgm_fill_to_end": True,
+        "include_start_end": False,
+        "use_beat_guide": True,
+        "default_bpm": 120,
     },
 }
 
@@ -1339,10 +1598,39 @@ class JumpRopeEngine:
     @staticmethod
     def _infer_cadence_from_line(line: str, default_cadence: str = "beat_8x4") -> str:
         low = (line or "").lower()
-        if "60초" in low or "1분" in low:
-            return "speed_60s"
+
+        # Check explicit minute/second durations first (e.g. "1분 30초", "1분30초", "1분", "90초")
+        m_min_sec = re.search(r"(\d+)\s*분\s*(\d+)\s*초", low)
+        m_min = re.search(r"(\d+)\s*분", low)
+        m_sec = re.search(r"(\d+)\s*초", low)
+        total_sec = 0
+        if m_min_sec:
+            total_sec = int(m_min_sec.group(1)) * 60 + int(m_min_sec.group(2))
+        elif m_min:
+            total_sec = int(m_min.group(1)) * 60
+        elif m_sec:
+            total_sec = int(m_sec.group(1))
+
+        if "휴식" in low or "쉬기" in low:
+            if total_sec > 0:
+                if total_sec <= 40:
+                    return "rest_30s"
+                if total_sec <= 75:
+                    return "rest_60s"
+                return "rest_90s"
+            return "rest_60s"
+
+        if total_sec >= 105:
+            return "practice_120s"
+        if total_sec >= 75:
+            return "practice_90s"
+        if total_sec >= 50:
+            if any(k in low for k in ("스피드", "측정", "기록")):
+                return "speed_60s"
+            return "practice_60s"
         if "30초" in low or "스피드" in low or "기록" in low:
             return "speed_30s"
+
         if "64박" in low or "8x8" in low or "8×8" in low:
             return "beat_8x8"
         if "32박" in low or "8x4" in low or "8×4" in low:
@@ -1365,6 +1653,11 @@ class JumpRopeEngine:
             return "hold_15s"
         if "심호흡" in low:
             return "breathing"
+
+        if re.search(r"(?:습니다|주세요|됩니다|바랍니다|하세요|해요)[.!]?\s*$", low) or any(
+            k in low for k in ("시작하겠습니다", "끝났습니다", "말씀해", "저장해", "안내")
+        ):
+            return "cue_only"
         return default_cadence
 
     @staticmethod
@@ -1441,6 +1734,11 @@ class JumpRopeEngine:
             current_stage_title = clean_t
             return sid
 
+        parsed_title = ""
+        if lines and re.match(r"^<[^>]+>", lines[0]):
+            parsed_title = lines[0].strip("<> ").strip()
+            lines = lines[1:]
+
         skip_header_words = {"주차", "차시", "단계", "급수", "동작명", "구분", "박자", "비고", "시간", "bpm"}
 
         for raw_ln in lines:
@@ -1489,26 +1787,46 @@ class JumpRopeEngine:
             # Split comma-separated movements only when they look like short move lists without stage prefix
             sub_items = (
                 [s.strip() for s in re.split(r"\s*,\s*", item_text) if s.strip()]
-                if ("," in item_text and len(item_text) <= 90 and not extra_note)
+                if ("," in item_text and len(item_text) <= 90 and not extra_note and not re.search(r"(?:습니다|주세요|됩니다)", item_text))
                 else [item_text]
             )
 
             for sub in sub_items:
                 matched = cls._match_master_movement(f"{sub} {extra_note}")
-                if stage_cell:
-                    st_id = _ensure_stage(stage_cell, explicit_bpm=row_bpm)
-                elif current_stage_id:
-                    st_id = current_stage_id
-                else:
-                    # Auto-group by inferred standard stage if document has no headings
-                    std_id = matched["stage"] if matched else cls._infer_stage_key_from_heading(f"{sub} {extra_note}")
-                    std_title = next((s["title"] for s in DEFAULT_JR_STAGES if s["id"] == std_id), "2. 기본기 (입문)")
-                    st_id = _ensure_stage(std_title)
+                # Avoid forcing a mismatch on long freeform coaching sentences
+                if matched and len(sub) > 36 and not matched["id"].startswith("jr_tue_"):
+                    matched = None
 
                 inferred_cad = cls._infer_cadence_from_line(
                     f"{sub} {extra_note}",
                     default_cadence=(matched["cadence_type"] if matched else "beat_8x4"),
                 )
+
+                if stage_cell:
+                    st_id = _ensure_stage(stage_cell, explicit_bpm=row_bpm)
+                elif current_stage_id:
+                    st_id = current_stage_id
+                else:
+                    if matched:
+                        std_id = matched["stage"]
+                    elif inferred_cad.startswith(("practice_", "rest_")) or inferred_cad == "cue_only":
+                        std_id = "stage_tue_1"
+                    else:
+                        std_id = cls._infer_stage_key_from_heading(f"{sub} {extra_note}")
+                    std_title = next(
+                        (s["title"] for s in DEFAULT_JR_STAGES if s["id"] == std_id),
+                        parsed_title or "1. 급수 연습 진행",
+                    )
+                    st_id = _ensure_stage(std_title)
+
+                # Strip parenthetical timer markers like "(1분 30초)" from spoken TTS text while preserving sentence
+                spoken_sub = re.sub(
+                    r"\(\s*\d+\s*분(?:\s*\d+\s*초)?\s*\)|\(\s*\d+\s*초\s*\)",
+                    "",
+                    sub,
+                )
+                spoken_sub = re.sub(r"\b\d{2,3}\s*bpm\b", "", spoken_sub, flags=re.IGNORECASE)
+                spoken_sub = re.sub(r"\s+", " ", spoken_sub).strip(" -|")
 
                 if matched:
                     mov = matched
@@ -1519,14 +1837,19 @@ class JumpRopeEngine:
                         mov["default_bpm"] = row_bpm
                     if extra_note and len(extra_note) >= 4 and "bpm" not in extra_note.lower():
                         mov["name_kr"] = f"{sub.strip()}" if len(sub.strip()) <= 26 else mov["name_kr"]
+                    if inferred_cad in ("cue_only", "practice_60s", "practice_90s", "practice_120s", "rest_30s", "rest_60s", "rest_90s") and len(spoken_sub) >= 10:
+                        mov["instruction_kr"] = spoken_sub
                 else:
                     clean_name = re.sub(r"\b\d{2,3}\s*bpm\b", "", sub, flags=re.IGNORECASE).strip(" -|")
-                    clean_name = clean_name[:32] or f"동작 {len(movements) + 1}"
-                    kr_cue = (
-                        f"{clean_name} 동작을 바른 자세로 이어서 진행합니다! {extra_note}".strip()
-                        if extra_note
-                        else f"리듬에 맞춰 {clean_name} 동작을 정확하게 진행합니다!"
-                    )
+                    clean_name = clean_name[:36] or f"동작 {len(movements) + 1}"
+                    if inferred_cad == "cue_only" or inferred_cad.startswith(("practice_", "rest_")):
+                        kr_cue = f"{spoken_sub} {extra_note}".strip() if extra_note else (spoken_sub or clean_name)
+                    else:
+                        kr_cue = (
+                            f"{clean_name} 동작을 바른 자세로 이어서 진행합니다! {extra_note}".strip()
+                            if extra_note
+                            else f"리듬에 맞춰 {clean_name} 동작을 정확하게 진행합니다!"
+                        )
                     mov = _jr_mv(
                         f"jr_custom_{len(movements) + 1}",
                         st_id,
@@ -1538,7 +1861,7 @@ class JumpRopeEngine:
                         f"{clean_name}! Keep good form and follow the beat!",
                         f"{clean_name}! Keep your elbows in and stay right on the beat!",
                         f"{clean_name}! Clean posture and steady rhythm right on the beat!",
-                        f"{clean_name}!",
+                        spoken_sub[:26] if spoken_sub else clean_name,
                         f"{clean_name}! Go!",
                         f"{clean_name}! Ready, go!",
                         f"{clean_name}! Follow the beat!",
@@ -1547,13 +1870,14 @@ class JumpRopeEngine:
                         cadence_type=inferred_cad,
                         default_bpm=row_bpm or 120,
                         needs_recovery=("2단" in clean_name or "스피드" in clean_name or inferred_cad.startswith("speed_")),
+                        wait_after_sec=(1.5 if inferred_cad == "cue_only" else 0.0),
                     )
                 mov["enabled"] = True
                 movements.append(mov)
 
         if not movements:
             return {
-                "curriculum_title": source_name or "기본 음악줄넘기 루틴",
+                "curriculum_title": source_name or parsed_title or "기본 음악줄넘기 루틴",
                 "start_cue": "",
                 "end_cue": "",
                 "stages": copy.deepcopy(DEFAULT_JR_STAGES),
@@ -1561,12 +1885,138 @@ class JumpRopeEngine:
             }
 
         return {
-            "curriculum_title": source_name or "불러온 지도표 진도 루틴",
+            "curriculum_title": parsed_title or source_name or "불러온 지도표 진도 루틴",
             "start_cue": "",
             "end_cue": "",
             "stages": parsed_stages,
             "movements": movements,
         }
+
+    @classmethod
+    def build_full_bgm_8beat_events(
+        cls,
+        total_duration_sec: float,
+        bpm: int,
+        first_beat_sec: float = 0.0,
+        lang: str = "kr",
+        count_style: str = "groovy_phrase",
+        use_pre_cue: bool = True,
+        stage: str = "stage_bgm_8beat",
+        stage_folder: str = "01_BGM_8박자",
+        movement_id: str = "jr_bgm_full",
+        movement_name: str = "BGM 8박자 카운트",
+    ) -> Tuple[List[Dict[str, Any]], float]:
+        """Generates continuous BPM-locked 8-beat counting events from first_beat_sec to the very end of total_duration_sec."""
+        lg = normalize_lang_code(lang)
+        use_en = lg in ("en_2", "en_3") or lg in ENGLISH_ONLY_LANGS
+        bpm_eff = max(70, min(180, int(bpm or 120)))
+        beat_sec = 60.0 / bpm_eff
+        t = max(0.0, float(first_beat_sec or 0.0))
+        end_limit = max(t + 4.0 * beat_sec, float(total_duration_sec or 60.0) - 0.15)
+        evs: List[Dict[str, Any]] = []
+
+        def _push(ev_type: str, text: str, n_beats: int):
+            nonlocal t
+            slot = round(n_beats * beat_sec, 4)
+            dur = slot if ev_type == "beat_hold" else round(min(slot * 0.86, 0.72 if n_beats >= 2 else 0.36), 2)
+            evs.append({
+                "time": round(t, 2),
+                "type": ev_type,
+                "text": text,
+                "sound_file": "",
+                "track": 3,
+                "duration": dur,
+                "min_step_sec": slot,
+                "grid_locked": True,
+                "grid_slot_sec": slot,
+                "beat_active": True,
+                "force_en": use_en,
+                "bpm": bpm_eff,
+                "stage": stage,
+                "stage_folder": stage_folder,
+                "movement_id": movement_id,
+                "movement_name": movement_name,
+            })
+            t += slot
+
+        if use_pre_cue and (t + 12.0 * beat_sec) <= end_limit:
+            if count_style == "every_beat":
+                pre_w = ["다섯!", "여섯!", "일곱!", "여덟!"] if not use_en else ["Five!", "Six!", "Seven!", "Eight!"]
+                for w in pre_w:
+                    _push("pre_cue", w, 1)
+            else:
+                pre_p = ["다섯, 여섯!", "일곱, 여덟!"] if not use_en else ["Five, six!", "Seven, eight!"]
+                for p in pre_p:
+                    _push("pre_cue", p, 2)
+
+        kr_openers = ["하나, 둘!", "둘, 둘!", "셋, 둘!", "넷, 둘!", "다섯, 둘!", "여섯, 둘!", "일곱, 둘!", "여덟, 둘!"]
+        en_openers = ["One, two!", "Two, two!", "Three, two!", "Four, two!", "Five, two!", "Six, two!", "Seven, two!", "Eight, two!"]
+        p34 = "Three, four!" if use_en else "셋, 넷!"
+        p56 = "Five, six!" if use_en else "다섯, 여섯!"
+        p78 = "Seven, eight!" if use_en else "일곱, 여덟!"
+        groove_kr = ["좋아, 리듬 타!", "가볍게 톡톡!", "리듬 맞춰요!", "파이팅, 리듬!"]
+        groove_en = ["Keep the beat!", "Nice and light!", "Stay on beat!", "Keep it flowing!"]
+
+        kr_bar_beats = [
+            ["하나!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["둘!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["셋!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["넷!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["다섯!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["여섯!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["일곱!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+            ["여덟!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"],
+        ]
+        en_bar_beats = [
+            ["One!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Two!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Three!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Four!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Five!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Six!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Seven!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+            ["Eight!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
+        ]
+
+        bar_idx = 0
+        while t + 2.0 * beat_sec <= end_limit + 0.05:
+            b8 = bar_idx % 8
+            if count_style == "every_beat":
+                words = (en_bar_beats if use_en else kr_bar_beats)[b8]
+                for w in words:
+                    if t + beat_sec > end_limit + 0.05:
+                        break
+                    _push("count", w, 1)
+            elif count_style == "beat_only":
+                rem_beats = int((end_limit - t + 0.05) // beat_sec)
+                chunk = min(8, max(2, rem_beats))
+                _push("beat_hold", "", chunk)
+            elif count_style == "bar_accent":
+                opener = (en_openers if use_en else kr_openers)[b8]
+                if t + 2.0 * beat_sec <= end_limit + 0.05:
+                    _push("count", opener, 2)
+                rem_beats = int((end_limit - t + 0.05) // beat_sec)
+                hold_beats = min(6, max(0, rem_beats))
+                if hold_beats >= 2:
+                    _push("beat_hold", "", hold_beats)
+                elif hold_beats == 1:
+                    _push("beat_hold", "", 1)
+            else:
+                # groovy_phrase: full 8-beat phrase every 4 bars & alternating upbeat bar openers
+                opener = (en_openers if use_en else kr_openers)[b8]
+                cues = groove_en if use_en else groove_kr
+                chunks = (
+                    [(opener, 2), (p34, 2), (p56, 2), (p78, 2)]
+                    if (b8 % 2 == 0)
+                    else [(opener, 2), ("", 2), (cues[bar_idx % len(cues)], 2), ("", 2)]
+                )
+                for txt_c, nb in chunks:
+                    if t + nb * beat_sec > end_limit + 0.05:
+                        break
+                    _push("count" if txt_c else "beat_hold", txt_c, nb)
+            bar_idx += 1
+
+        return evs, max(0.0, t - max(0.0, float(first_beat_sec or 0.0)))
 
     @classmethod
     def build_timeline_events(cls, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -1599,6 +2049,32 @@ class JumpRopeEngine:
         beat_sec = 60.0 / bpm
         events: List[Dict[str, Any]] = []
         curr_time = 1.0
+
+        # Mode A: Full BGM 8-beat continuous counting locked to BGM tempo & first beat
+        if params.get("bgm_full_8beat_mode"):
+            target_dur_sec = max(30.0, float(params.get("bgm_total_duration_sec") or 180.0))
+            first_beat_sec = max(0.0, float(params.get("bgm_first_beat_sec") or 0.0))
+            full_evs, span_dur = cls.build_full_bgm_8beat_events(
+                total_duration_sec=target_dur_sec,
+                bpm=bpm,
+                first_beat_sec=first_beat_sec,
+                lang=lg,
+                count_style=count_style,
+                use_pre_cue=use_pre_cue,
+                stage=stages_list[0]["id"] if stages_list else "stage_bgm_8beat",
+                stage_folder="01_BGM_8박자",
+            )
+            return {
+                "total_duration_sec": round(max(target_dur_sec, first_beat_sec + span_dur), 2),
+                "events": full_evs,
+                "tempo_bpm": bpm,
+                "count_style": count_style,
+                "beat_override": beat_override,
+                "language": lg,
+                "coaching_mode": mode,
+                "lang_order": lang_order,
+                "start_offset_sec": round(first_beat_sec, 4),
+            }
 
         # 1. Start cue
         if include_start_end:
@@ -1829,6 +2305,51 @@ class JumpRopeEngine:
             else:
                 if not (events and events[-1].get("wait_after_sec", 0.0) > 0 and cadence == "cue_only"):
                     curr_time += trans_gap
+
+        # 1.5 Optional BGM fill-to-end 8-beat freestyle continuation
+        bgm_total_dur = float(params.get("bgm_total_duration_sec") or 0.0)
+        end_cue_reserve = 4.0 if include_start_end else 0.0
+        if params.get("bgm_fill_to_end") and bgm_total_dur > (curr_time + 8.0 + end_cue_reserve):
+            fill_dur = bgm_total_dur - curr_time - end_cue_reserve
+            if fill_dur >= max(4.0, 4.0 * beat_sec):
+                fill_cue = (
+                    "계속 음악 리듬에 맞춰 끝까지 이어서 뛰어요!"
+                    if lg == "kr"
+                    else ("Keep jumping right on the beat until the music ends!" if lg in ENGLISH_ONLY_LANGS else "음악 끝까지 이어서 뛰어요! Keep jumping on the beat!")
+                )
+                fc_dur = max(1.6, len(fill_cue) * (0.10 if lg == "kr" else 0.07))
+                events.append({
+                    "time": round(curr_time, 2),
+                    "type": "voice",
+                    "text": fill_cue,
+                    "sound_file": "",
+                    "track": 2,
+                    "duration": round(fc_dur, 2),
+                    "stage": stages_list[-1]["id"] if stages_list else "stage_bgm_fill",
+                    "stage_folder": "98_끝까지8박자",
+                    "movement_id": "__bgm_fill__",
+                    "movement_name": "BGM 끝까지 8박자",
+                    "wait_after_sec": 0.25,
+                })
+                curr_time += fc_dur + 0.25
+                rem_sec = bgm_total_dur - curr_time - end_cue_reserve
+                if rem_sec >= 4.0 * beat_sec:
+                    cont_evs, cont_span = cls.build_full_bgm_8beat_events(
+                        total_duration_sec=rem_sec,
+                        bpm=bpm,
+                        first_beat_sec=0.0,
+                        lang=lg,
+                        count_style=count_style,
+                        use_pre_cue=use_pre_cue,
+                        stage=stages_list[-1]["id"] if stages_list else "stage_bgm_fill",
+                        stage_folder="98_끝까지8박자",
+                        movement_id="__bgm_fill__",
+                        movement_name="BGM 끝까지 8박자",
+                    )
+                    for ce in cont_evs:
+                        ce["time"] = round(curr_time + ce["time"], 2)
+                    events.extend(cont_evs)
+                    curr_time += cont_span
 
         # 2. End cue
         if include_start_end:
@@ -2163,6 +2684,76 @@ class JumpRopeEngine:
                 evs.append(_mk("voice", s_txt, d_est, wait_after=wait_s, track=2))
                 t += d_est + wait_s
 
+        elif cadence in ("practice_60s", "practice_90s", "practice_120s"):
+            total_s = 60.0 if cadence == "practice_60s" else (90.0 if cadence == "practice_90s" else 120.0)
+            evs.append(_mk("whistle", "[연습 시작 휘슬]", 0.65, track=1, sound_file="whistle.wav", beat_active=True, grid_locked=True, grid_slot_sec=1.0))
+            t += 1.0
+
+            if total_s == 60.0:
+                evs.append(_mk("beat_hold", "", 29.0, min_step=29.0, track=3, beat_active=True, grid_locked=True, grid_slot_sec=29.0))
+                t += 29.0
+                c30 = "30초 남았습니다! 끝까지 힘내세요!" if lg == "kr" else ("Thirty seconds left! Keep going!" if lg in ENGLISH_ONLY_LANGS else "30초 남았습니다! Thirty seconds left!")
+                evs.append(_mk("voice", c30, 1.8, track=2, beat_active=True, grid_locked=True, grid_slot_sec=20.0))
+                t += 20.0
+            elif total_s == 90.0:
+                evs.append(_mk("beat_hold", "", 44.0, min_step=44.0, track=3, beat_active=True, grid_locked=True, grid_slot_sec=44.0))
+                t += 44.0
+                c45 = "절반 지났습니다! 끝까지 집중하세요!" if lg == "kr" else ("Halfway there! Stay focused!" if lg in ENGLISH_ONLY_LANGS else "절반 지났습니다! Halfway there!")
+                evs.append(_mk("voice", c45, 1.8, track=2, beat_active=True, grid_locked=True, grid_slot_sec=15.0))
+                t += 15.0
+                c30 = "30초 남았습니다!" if lg == "kr" else ("Thirty seconds left!" if lg in ENGLISH_ONLY_LANGS else "30초 남았습니다! Thirty seconds!")
+                evs.append(_mk("voice", c30, 1.3, track=2, beat_active=True, grid_locked=True, grid_slot_sec=20.0))
+                t += 20.0
+            else:
+                evs.append(_mk("beat_hold", "", 59.0, min_step=59.0, track=3, beat_active=True, grid_locked=True, grid_slot_sec=59.0))
+                t += 59.0
+                c60 = "1분 지났습니다! 절반 남았습니다!" if lg == "kr" else ("One minute done! Halfway there!" if lg in ENGLISH_ONLY_LANGS else "1분 지났습니다! Halfway there!")
+                evs.append(_mk("voice", c60, 1.8, track=2, beat_active=True, grid_locked=True, grid_slot_sec=30.0))
+                t += 30.0
+                c30 = "30초 남았습니다!" if lg == "kr" else ("Thirty seconds left!" if lg in ENGLISH_ONLY_LANGS else "30초 남았습니다! Thirty seconds!")
+                evs.append(_mk("voice", c30, 1.3, track=2, beat_active=True, grid_locked=True, grid_slot_sec=20.0))
+                t += 20.0
+
+            c10 = "10초 남았습니다!" if lg == "kr" else ("Ten seconds left!" if lg in ENGLISH_ONLY_LANGS else "10초 남았습니다! Ten seconds!")
+            evs.append(_mk("voice", c10, 1.2, track=2, beat_active=True, grid_locked=True, grid_slot_sec=5.0))
+            t += 5.0
+
+            cd_nums = ["Five!", "Four!", "Three!", "Two!", "One!"] if use_en else ["5!", "4!", "3!", "2!", "1!"]
+            for cn in cd_nums:
+                evs.append(_mk("count", cn, 0.45, min_step=1.0, track=3, beat_active=True, force_en=use_en, grid_locked=True, grid_slot_sec=1.0))
+                t += 1.0
+            evs.append(_mk("whistle", "[연습 종료 휘슬]", 0.65, track=1, sound_file="whistle.wav", grid_locked=True, grid_slot_sec=0.85))
+            t += 0.85
+
+        elif cadence in ("rest_30s", "rest_60s", "rest_90s"):
+            total_s = 30.0 if cadence == "rest_30s" else (60.0 if cadence == "rest_60s" else 90.0)
+            evs.append(_mk("bell", "[휴식 시작 차임]", 0.65, track=1, sound_file="stage_bell.wav", beat_active=False, grid_locked=True, grid_slot_sec=1.0))
+            t += 1.0
+
+            if total_s == 30.0:
+                evs.append(_mk("beat_hold", "", 19.0, min_step=19.0, track=3, beat_active=False, grid_locked=True, grid_slot_sec=19.0))
+                t += 19.0
+                r_prep = "10초 뒤 다음 연습을 시작합니다! 준비하세요!" if lg == "kr" else ("Ten seconds! Get ready for next round!" if lg in ENGLISH_ONLY_LANGS else "10초 전! Get ready!")
+                evs.append(_mk("voice", r_prep, 1.8, track=2, beat_active=False, grid_locked=True, grid_slot_sec=5.0))
+                t += 5.0
+            elif total_s == 60.0:
+                evs.append(_mk("beat_hold", "", 44.0, min_step=44.0, track=3, beat_active=False, grid_locked=True, grid_slot_sec=44.0))
+                t += 44.0
+                r_prep = "15초 뒤 다음 연습을 시작합니다! 줄을 잡고 자리에서 준비해 주세요!" if lg == "kr" else ("Fifteen seconds left! Grab your rope and get ready!" if lg in ENGLISH_ONLY_LANGS else "15초 뒤 시작! Grab your rope and get ready!")
+                evs.append(_mk("voice", r_prep, 2.2, track=2, beat_active=False, grid_locked=True, grid_slot_sec=10.0))
+                t += 10.0
+            else:
+                evs.append(_mk("beat_hold", "", 74.0, min_step=74.0, track=3, beat_active=False, grid_locked=True, grid_slot_sec=74.0))
+                t += 74.0
+                r_prep = "15초 뒤 다음 연습을 시작합니다! 줄을 잡고 자리에서 준비해 주세요!" if lg == "kr" else ("Fifteen seconds left! Grab your rope and get ready!" if lg in ENGLISH_ONLY_LANGS else "15초 뒤 시작! Grab your rope and get ready!")
+                evs.append(_mk("voice", r_prep, 2.2, track=2, beat_active=False, grid_locked=True, grid_slot_sec=10.0))
+                t += 10.0
+
+            cd_nums = ["Five!", "Four!", "Three!", "Two!", "One!"] if use_en else ["5!", "4!", "3!", "2!", "1!"]
+            for cn in cd_nums:
+                evs.append(_mk("count", cn, 0.45, min_step=1.0, track=3, beat_active=False, force_en=use_en, grid_locked=True, grid_slot_sec=1.0))
+                t += 1.0
+
         return evs, max(0.0, t - start_time)
 
     @classmethod
@@ -2170,6 +2761,7 @@ class JumpRopeEngine:
         cls,
         events: List[Dict[str, Any]],
         trans_gap_sec: float = 0.45,
+        start_offset_sec: float = 1.0,
     ) -> Tuple[List[Dict[str, Any]], List[Tuple[int, int]], List[Tuple[int, int, int]], float]:
         """
         Realigns all events sequentially using actual synthesized audio durations,
@@ -2178,7 +2770,7 @@ class JumpRopeEngine:
         realigned: List[Dict[str, Any]] = []
         duck_segments: List[Tuple[int, int]] = []
         beat_windows: List[Tuple[int, int, int]] = []
-        curr_t = 1.0
+        curr_t = max(0.0, float(start_offset_sec))
 
         active_win_start_ms: Optional[int] = None
         active_win_bpm: int = 120
@@ -2198,7 +2790,8 @@ class JumpRopeEngine:
                 duck_segments.append((start_ms, end_ms))
 
             if ev.get("grid_locked") and float(ev.get("grid_slot_sec", 0.0) or 0.0) > 0:
-                step = float(ev["grid_slot_sec"])
+                slot = float(ev["grid_slot_sec"])
+                step = max(slot, dur + 0.15) if ev_type == "voice" else slot
             elif ev_type in ("count", "pre_cue", "beat_hold"):
                 step = max(dur + 0.015, min_step)
                 if wait_after > 0:
@@ -2323,29 +2916,154 @@ class JumpRopeEngine:
         return seg
 
     @staticmethod
-    def detect_bgm_bpm(file_path: str) -> Optional[int]:
-        """Estimates music BPM from the first 45s using librosa (normalized to 95~155 BPM)."""
+    def _probe_audio_duration_sec(file_path: str) -> float:
         if not file_path or not os.path.exists(file_path):
-            return None
+            return 0.0
+        try:
+            import soundfile as sf
+            info = sf.info(file_path)
+            if info.frames > 0 and info.samplerate > 0:
+                return float(info.frames) / float(info.samplerate)
+        except Exception:
+            pass
+        if file_path.lower().endswith(".wav"):
+            try:
+                import wave
+                with wave.open(file_path, "rb") as wf:
+                    return float(wf.getnframes()) / float(max(wf.getframerate(), 1))
+            except Exception:
+                pass
+        try:
+            seg = AudioSegment.from_file(file_path)
+            return len(seg) / 1000.0
+        except Exception:
+            return 0.0
+
+    @staticmethod
+    def _detect_bgm_beat_grid_numpy(file_path: str) -> Tuple[Optional[int], float]:
+        """Pure-numpy beat-grid detector fallback when librosa is unavailable."""
+        y: Optional[np.ndarray] = None
+        sr = 0
+        try:
+            import soundfile as sf
+            data, sr_read = sf.read(file_path, dtype="float32", always_2d=False)
+            max_samples = int(sr_read * 45.0)
+            data = data[:max_samples]
+            y = np.mean(data, axis=1) if data.ndim > 1 else data
+            sr = int(sr_read)
+        except Exception:
+            y = None
+
+        if y is None:
+            try:
+                seg = AudioSegment.from_file(file_path)[:45000]
+                seg = seg.set_channels(1).set_frame_rate(11025)
+                y = np.array(seg.get_array_of_samples(), dtype=np.float32) / 32768.0
+                sr = 11025
+            except Exception:
+                return None, 0.0
+
+        if y is None or sr <= 0 or len(y) < sr * 2:
+            return None, 0.0
+
+        # Downsample cleanly to ~11025 Hz if higher for fast O(N) onset computation
+        if sr > 16000:
+            decim = max(1, sr // 11025)
+            y = y[::decim]
+            sr = sr // decim
+
+        env_sr = 200.0
+        hop = max(1, int(round(sr / env_sr)))
+        env_sr = sr / float(hop)
+        usable = (len(y) // hop) * hop
+        if usable < hop * 40:
+            return None, 0.0
+
+        frames = np.abs(y[:usable].reshape(-1, hop))
+        energy = np.sqrt(np.mean(frames * frames, axis=1))
+        flux = np.maximum(0.0, np.diff(energy, prepend=energy[0]))
+        win_len = max(5, int(round(0.30 * env_sr)))
+        kernel = np.ones(win_len, dtype=np.float32) / float(win_len)
+        local_mean = np.convolve(flux, kernel, mode="same")
+        onset = np.maximum(0.0, flux - local_mean)
+        if float(np.max(onset)) <= 1e-8:
+            return None, 0.0
+
+        n_frames = len(onset)
+        best_bpm = 120
+        best_score = -1.0
+        for cand_bpm in range(90, 161):
+            period = (60.0 * env_sr) / float(cand_bpm)
+            score = 0.0
+            for mult in (1, 2, 4):
+                lag = int(round(mult * period))
+                if lag < n_frames:
+                    score += float(np.dot(onset[:-lag], onset[lag:])) / float(n_frames - lag)
+            # Mild prior toward jump-rope range (~120 BPM) to break exact 2x octave ties
+            prior = 1.0 + 0.05 * np.exp(-0.5 * ((cand_bpm - 122.0) / 22.0) ** 2)
+            score *= prior
+            if score > best_score:
+                best_score = score
+                best_bpm = cand_bpm
+
+        period_f = (60.0 * env_sr) / float(best_bpm)
+        n_bins = max(4, int(round(period_f)))
+        idx_arr = np.arange(n_frames, dtype=np.float32)
+        bins = np.mod(np.round(np.mod(idx_arr, period_f)), n_bins).astype(np.int32)
+        phase_energy = np.bincount(bins, weights=onset, minlength=n_bins)
+        best_phase = int(np.argmax(phase_energy))
+        first_beat_sec = float(best_phase) / env_sr
+        beat_sec = 60.0 / float(best_bpm)
+        first_beat_sec = first_beat_sec % beat_sec
+        return best_bpm, round(first_beat_sec, 3)
+
+    @classmethod
+    def detect_bgm_beat_grid(cls, file_path: str) -> Dict[str, Any]:
+        """Estimates BGM BPM, first beat offset (sec), and total duration (sec)."""
+        if not file_path or not os.path.exists(file_path):
+            return {"bpm": None, "first_beat_sec": 0.0, "duration_sec": 0.0}
+
+        duration_sec = cls._probe_audio_duration_sec(file_path)
+
+        # 1. Primary detector via librosa
         try:
             import librosa
             y, sr = librosa.load(file_path, sr=22050, mono=True, duration=45.0)
-            if y is None or len(y) < sr * 2:
-                return None
-            tempo, _ = librosa.beat.beat_track(y=y, sr=sr)
-            if isinstance(tempo, (list, tuple, np.ndarray)):
-                tempo_val = float(np.asarray(tempo).flat[0])
-            else:
-                tempo_val = float(tempo)
-            if tempo_val <= 0:
-                return None
-            while tempo_val < 95.0:
-                tempo_val *= 2.0
-            while tempo_val > 155.0:
-                tempo_val /= 2.0
-            return int(round(tempo_val))
+            if y is not None and len(y) >= sr * 2:
+                tempo, beat_frames = librosa.beat.beat_track(y=y, sr=sr)
+                tempo_val = float(np.asarray(tempo).flat[0]) if isinstance(tempo, (list, tuple, np.ndarray)) else float(tempo)
+                if tempo_val > 0:
+                    while tempo_val < 95.0:
+                        tempo_val *= 2.0
+                    while tempo_val > 155.0:
+                        tempo_val /= 2.0
+                    bpm_int = int(round(tempo_val))
+                    beat_sec = 60.0 / max(bpm_int, 70)
+                    first_beat = 0.0
+                    if beat_frames is not None and len(beat_frames) > 0:
+                        times = librosa.frames_to_time(beat_frames, sr=sr)
+                        if len(times) > 0:
+                            first_beat = float(times[0]) % beat_sec
+                    return {
+                        "bpm": bpm_int,
+                        "first_beat_sec": round(first_beat, 3),
+                        "duration_sec": round(duration_sec, 3),
+                    }
         except Exception:
-            return None
+            pass
+
+        # 2. Pure-numpy fallback
+        bpm_np, first_np = cls._detect_bgm_beat_grid_numpy(file_path)
+        return {
+            "bpm": bpm_np,
+            "first_beat_sec": round(first_np, 3),
+            "duration_sec": round(duration_sec, 3),
+        }
+
+    @classmethod
+    def detect_bgm_bpm(cls, file_path: str) -> Optional[int]:
+        """Estimates music BPM from the first 45s (normalized to 95~155 BPM)."""
+        return cls.detect_bgm_beat_grid(file_path).get("bpm")
 
 
 class JumpRopePatternManager:

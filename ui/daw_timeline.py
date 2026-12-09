@@ -478,7 +478,8 @@ class AudioClipItem(QGraphicsRectItem):
                 raw_t = max(0.0, event.scenePos().x() / self.pps)
                 use_snap = view.snap_enabled and not bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
                 if use_snap:
-                    split_t, _ = view.snap_time(raw_t, exclude_items={self}, include_grid=False)
+                    tol = min(6.0 / max(self.pps, 1.0), 0.12)
+                    split_t, _ = view.snap_time(raw_t, exclude_items={self}, include_grid=False, tol_override=tol)
                 else:
                     split_t = raw_t
                 view.clipSplitAtTimeRequested.emit(self, split_t)
@@ -699,7 +700,7 @@ class TrackHeaderPanel(QWidget):
             title.setStyleSheet("color: #f1f5f9; font-size: 11px; font-weight: bold; border: none;")
             btn_clr = QPushButton("✕")
             btn_clr.setFixedSize(16, 16)
-            btn_clr.setToolTip(f"{TRACK_NAMES[idx]} 클립 비우기")
+            btn_clr.setToolTip(f"{TRACK_NAMES[idx]} 클립 전체 비우기")
             btn_clr.setStyleSheet(
                 "QPushButton { background: transparent; color: #64748b; border: none; font-size: 10px; font-weight: bold; }"
                 "QPushButton:hover { color: #f87171; }"
@@ -716,7 +717,7 @@ class TrackHeaderPanel(QWidget):
             btn_m = QPushButton("M")
             btn_m.setCheckable(True)
             btn_m.setFixedSize(20, 18)
-            btn_m.setToolTip("음소거 (Mute)")
+            btn_m.setToolTip(f"🔇 {TRACK_SHORT_NAMES[idx]} 음소거 (Mute)\n이 트랙 소리만 끕니다.")
             btn_m.setStyleSheet(
                 "QPushButton { background-color: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 3px; font-size: 10px; font-weight: bold; }"
                 "QPushButton:checked { background-color: #dc2626; color: white; border-color: #ef4444; }"
@@ -726,7 +727,7 @@ class TrackHeaderPanel(QWidget):
             btn_s = QPushButton("S")
             btn_s.setCheckable(True)
             btn_s.setFixedSize(20, 18)
-            btn_s.setToolTip("단독 듣기 (Solo)")
+            btn_s.setToolTip(f"🎧 {TRACK_SHORT_NAMES[idx]} 단독 듣기 (Solo)\n이 트랙 소리만 혼자 듣습니다.")
             btn_s.setStyleSheet(
                 "QPushButton { background-color: #1e293b; color: #94a3b8; border: 1px solid #334155; border-radius: 3px; font-size: 10px; font-weight: bold; }"
                 "QPushButton:checked { background-color: #d97706; color: white; border-color: #f59e0b; }"
@@ -736,7 +737,7 @@ class TrackHeaderPanel(QWidget):
             slider = QSlider(Qt.Orientation.Horizontal)
             slider.setRange(0, 100)
             slider.setValue(100)
-            slider.setToolTip(f"{TRACK_NAMES[idx]} 볼륨")
+            slider.setToolTip(f"🔊 {TRACK_NAMES[idx]} 트랙 볼륨 (0~100%)")
 
             val_lbl = QLabel("100%")
             val_lbl.setFixedWidth(32)
@@ -802,6 +803,7 @@ class DAWTimeline(QGraphicsView):
     playPauseRequested = pyqtSignal()
     toolModeChanged = pyqtSignal(str)
     zoomChanged = pyqtSignal(int)
+    bgmEightBeatRequested = pyqtSignal(object)                 # item or None
 
     MAX_HISTORY = 50
 
@@ -974,9 +976,10 @@ class DAWTimeline(QGraphicsView):
         candidate_sec: float,
         exclude_items: Optional[set] = None,
         include_grid: bool = True,
+        tol_override: Optional[float] = None,
     ) -> tuple[float, Optional[float]]:
         cand = max(0.0, float(candidate_sec))
-        tol = 8.0 / max(self.pps, 1.0)
+        tol = float(tol_override) if tol_override is not None else min(8.0 / max(self.pps, 1.0), 0.15)
         excl = exclude_items or set()
 
         anchors = [0.0, max(0.0, self.playhead_time)]
@@ -1204,7 +1207,7 @@ class DAWTimeline(QGraphicsView):
         if event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.MetaModifier):
             delta = event.angleDelta().y()
             factor = 1.25 if delta > 0 else 1.0 / 1.25
-            new_pps = int(round(max(10, min(300, self.pps * factor))))
+            new_pps = int(round(max(8, min(400, self.pps * factor))))
             if new_pps != int(self.pps):
                 self._apply_zoom(new_pps)
                 self.zoomChanged.emit(new_pps)
@@ -1213,19 +1216,36 @@ class DAWTimeline(QGraphicsView):
             super().wheelEvent(event)
 
     def _apply_zoom(self, new_pps):
-        old_center_sec = 0.0
-        if self.viewport().width() > 0:
-            center_x = self.horizontalScrollBar().value() + self.viewport().width() * 0.5
-            old_center_sec = center_x / max(self.pps, 1.0)
-        self.pps = max(10, min(300, float(new_pps)))
+        old_pps = max(self.pps, 1.0)
+        vw = self.viewport().width()
+        hbar = self.horizontalScrollBar()
+        old_scroll = hbar.value()
+        old_ph_screen_x = self.playhead_time * old_pps - old_scroll
+        keep_ph = (vw > 40) and (0 <= old_ph_screen_x <= vw)
+        old_center_sec = (old_scroll + vw * 0.5) / old_pps if vw > 0 else 0.0
+
+        self.pps = max(8, min(400, float(new_pps)))
         self._rebuild_background()
         for item in self._scene.items():
             if isinstance(item, AudioClipItem):
                 item.rescale(self.pps)
         self._build_playhead()
-        if self.viewport().width() > 0 and old_center_sec > 0:
-            new_scroll = max(0, int(old_center_sec * self.pps - self.viewport().width() * 0.5))
-            self.horizontalScrollBar().setValue(new_scroll)
+        if vw > 0:
+            if keep_ph:
+                new_scroll = max(0, int(self.playhead_time * self.pps - old_ph_screen_x))
+                hbar.setValue(new_scroll)
+            elif old_center_sec > 0:
+                new_scroll = max(0, int(old_center_sec * self.pps - vw * 0.5))
+                hbar.setValue(new_scroll)
+
+    def zoom_to_playhead(self, target_pps: int = 180) -> int:
+        target = max(8, min(400, int(target_pps)))
+        self._apply_zoom(target)
+        vw = max(200, self.viewport().width())
+        new_scroll = max(0, int(self.playhead_time * self.pps - vw * 0.5))
+        self.horizontalScrollBar().setValue(new_scroll)
+        self.zoomChanged.emit(target)
+        return target
 
     def fit_to_view(self) -> int:
         clips = self.all_clips()
@@ -1235,7 +1255,7 @@ class DAWTimeline(QGraphicsView):
             return BASE_PPS
         max_end = max(c.time_sec + c.duration_sec for c in clips)
         vw = max(400, self.viewport().width() - 40)
-        target_pps = int(round(max(10.0, min(200.0, vw / max(max_end, 10.0)))))
+        target_pps = int(round(max(8.0, min(200.0, vw / max(max_end, 10.0)))))
         self._apply_zoom(target_pps)
         self.horizontalScrollBar().setValue(0)
         self.zoomChanged.emit(target_pps)
@@ -1499,7 +1519,21 @@ class DAWTimeline(QGraphicsView):
             self.pasteRequested.emit(max(0.0, self.playhead_time), target_tr)
             event.accept()
             return
+        if ctrl and key == Qt.Key.Key_B:
+            sel = self.selected_clips()
+            self.clipSplitRequested.emit(sel if len(sel) > 1 else (sel[0] if sel else None))
+            event.accept()
+            return
         if ctrl and key == Qt.Key.Key_D:
+            sel = self.selected_clips()
+            if sel:
+                if shift:
+                    self.clipRippleDeleteRequested.emit(sel)
+                else:
+                    self.clipDeleteRequested.emit(sel if len(sel) > 1 else sel[0])
+            event.accept()
+            return
+        if ctrl and key == Qt.Key.Key_R:
             sel = self.selected_clips()
             if sel:
                 self.clipDuplicateRequested.emit(sel)
@@ -1530,6 +1564,30 @@ class DAWTimeline(QGraphicsView):
                         self.clipRippleDeleteRequested.emit(sel)
                     else:
                         self.clipDeleteRequested.emit(sel if len(sel) > 1 else sel[0])
+                event.accept()
+                return
+            if key in (Qt.Key.Key_BracketLeft, Qt.Key.Key_BracketRight):
+                step = 0.5 if shift else (0.02 if alt else 0.1)
+                delta = -step if key == Qt.Key.Key_BracketLeft else step
+                new_t = max(0.0, self.playhead_time + delta)
+                self.set_playhead_time(new_t)
+                self.playheadSeek.emit(new_t, True)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                new_pps = min(400, int(round(self.pps * 1.25)))
+                self._apply_zoom(new_pps)
+                self.zoomChanged.emit(new_pps)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Minus:
+                new_pps = max(8, int(round(self.pps / 1.25)))
+                self._apply_zoom(new_pps)
+                self.zoomChanged.emit(new_pps)
+                event.accept()
+                return
+            if key == Qt.Key.Key_0:
+                self.fit_to_view()
                 event.accept()
                 return
             if key == Qt.Key.Key_Home:
@@ -1597,7 +1655,7 @@ class DAWTimeline(QGraphicsView):
             ph_inside = (item.time_sec + 0.05) < self.playhead_time < (item.time_sec + item.duration_sec - 0.05)
             click_inside = (item.time_sec + 0.05) < click_time < (item.time_sec + item.duration_sec - 0.05)
 
-            act_split_ph = menu.addAction(f"✂️ 빨간선({self._fmt_sec(self.playhead_time)})에서 자르기")
+            act_split_ph = menu.addAction(f"✂️ 빨간선({self._fmt_sec(self.playhead_time)})에서 자르기 (Ctrl+B / S)")
             act_split_ph.setEnabled(ph_inside)
 
             act_split_click = menu.addAction(f"✂️ 클릭 위치({self._fmt_sec(click_time)})에서 바로 자르기")
@@ -1616,14 +1674,17 @@ class DAWTimeline(QGraphicsView):
             act_fadeclear.setEnabled(item.fade_in_sec > 0.01 or item.fade_out_sec > 0.01)
 
             menu.addSeparator()
+            act_bgm_8beat = menu.addAction("🥁 이 브금 속도에 맞춰 끝까지 8박자 구령 넣기")
+
+            menu.addSeparator()
             act_align_zero = menu.addAction("⏮️ 0초로 당기기")
             act_restore = menu.addAction("↩️ 잘린 원본 길이 복원")
             act_restore.setEnabled(item.is_trimmed())
 
             menu.addSeparator()
             act_copy = menu.addAction("📋 복사 (Ctrl+C)")
-            act_dup = menu.addAction("📑 바로 뒤에 복제 (Ctrl+D)")
-            act_del = menu.addAction("🗑️ 삭제 (Del)")
+            act_dup = menu.addAction("📑 바로 뒤에 복제 (Ctrl+R)")
+            act_del = menu.addAction("🗑️ 삭제 (Ctrl+D / Del)")
             act_ripple = menu.addAction("⬅️ 삭제 후 뒤 클립 앞으로 당기기 (Shift+Del)")
 
             action = menu.exec(event.globalPos())
@@ -1643,6 +1704,8 @@ class DAWTimeline(QGraphicsView):
                 self.clipFadeRequested.emit(item, "out")
             elif action == act_fadeclear:
                 self.clipFadeRequested.emit(item, "clear")
+            elif action == act_bgm_8beat:
+                self.bgmEightBeatRequested.emit(item)
             elif action == act_align_zero:
                 self.alignToZeroRequested.emit(True)
             elif action == act_restore:

@@ -1389,7 +1389,7 @@ class AIGenerator:
    - 각 동작(movement)의 `stage` 필드는 반드시 `stages` 배열 안의 `id` 중 하나와 정확히 일치해야 합니다.
 4. [음악줄넘기 박자/측정 방식 (`cadence_type`)]:
    반드시 다음 중 하나만 사용하세요:
-   "beat_2", "beat_4", "beat_8", "beat_8x2", "beat_8x4", "beat_8x8", "reps_10", "reps_20", "reps_30", "speed_30s", "speed_60s", "hold_15s", "breathing", "cue_only"
+   "beat_2", "beat_4", "beat_8", "beat_8x2", "beat_8x4", "beat_8x8", "reps_10", "reps_20", "reps_30", "speed_30s", "speed_60s", "practice_60s", "practice_90s", "practice_120s", "rest_30s", "rest_60s", "rest_90s", "hold_15s", "breathing", "cue_only"
 5. 2단 뛰기, 2단 엇갈리기, 무릎 올려 뛰기, 30초/60초 스피드 측정처럼 호흡이 가쁜 고강도 동작은 `needs_recovery: true`로 설정하세요.
 6. `refine_mode`이거나 기존 동작 목록이 주어진 경우, 사용자가 수정한 한글 동작 명칭·순서·단계를 100% 보존하면서 선택된 언어 난이도({lg})에 맞춰 영어 명칭과 구령만 정교하게 다시 맞추세요.
 7. JSON 문자열 내부에 큰따옴표(")를 중복 넣지 마세요.
