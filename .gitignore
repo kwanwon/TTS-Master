@@ -55,6 +55,8 @@ settings.json
 serial.txt
 serial_config.json
 *.log
+*.key
+*.pem
 
 # Old backup folders
 AI마스터 (2)/

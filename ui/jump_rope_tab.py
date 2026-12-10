@@ -30,7 +30,6 @@ import pygame
 import edge_tts
 import utils.edge_tts_patch
 from pydub import AudioSegment
-from pydub.silence import detect_leading_silence
 
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton,
@@ -53,6 +52,7 @@ from core.jump_rope_engine import (
     extract_curriculum_text,
     get_default_jr_start_cue,
     get_default_jr_end_cue,
+    _trim_silence,
 )
 from core.warmup_engine import (
     LANGUAGE_LEVELS,
@@ -86,24 +86,6 @@ def _vol_pct_to_db(pct: int) -> float:
     if pct <= 0:
         return -60.0
     return round(20.0 * math.log10(pct / 100.0), 2)
-
-
-def _trim_silence(
-    seg: AudioSegment,
-    threshold: float = -52.0,
-    lead_pad_ms: int = 120,
-    trail_pad_ms: int = 200,
-) -> AudioSegment:
-    try:
-        lead = detect_leading_silence(seg, silence_threshold=threshold)
-        trail = detect_leading_silence(seg.reverse(), silence_threshold=threshold)
-        safe_lead = max(0, lead - lead_pad_ms)
-        safe_trail = max(0, trail - trail_pad_ms)
-        end_idx = max(safe_lead + 80, len(seg) - safe_trail)
-        trimmed = seg[safe_lead:end_idx]
-        return trimmed if len(trimmed) >= 80 else seg
-    except Exception:
-        return seg
 
 
 def _safe_fs_name(name: str, fallback: str = "item") -> str:

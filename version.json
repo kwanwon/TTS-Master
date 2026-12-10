@@ -1,6 +1,6 @@
 {
-  "version": "1.9.39",
-  "release_date": "2026-12-09",
+  "version": "1.9.40",
+  "release_date": "2026-12-10",
   "app_name": "AIMaster_TTS",
-  "description": "BGM 자동 BPM·끝까지 8박자 채우기, 화요일 급수줄넘기(1분30초·휴식1분) 프리셋, 음악편집기 Ctrl+B/D 단축키·단축키설명서·말풍선·빠른TTS 여성/남성·속도조절 추가"
+  "description": "오디오 편집기 BGM 끝까지 8박자 구령 import 오류 수정, BPM 분석 안정화 및 PC↔모바일 웹 포털 양방향 클라우드 스케줄 동기화 추가"
 }

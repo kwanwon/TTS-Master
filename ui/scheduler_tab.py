@@ -688,6 +688,52 @@ class AudioPlaylistWidget(QListWidget):
         elif action == sel_all_action: self.selectAll()
 
 
+class PortalSyncWorker(QThread):
+    """Background worker for 2-way Desktop <-> Web Portal cloud sync."""
+    progress = pyqtSignal(str)
+    completed = pyqtSignal(str, dict)
+    failed = pyqtSignal(str)
+
+    def __init__(self, mode: str, state_dict=None, parent=None):
+        super().__init__(parent)
+        self.mode = mode
+        self.state_dict = state_dict or {}
+
+    def run(self):
+        try:
+            from core import portal_sync
+
+            if self.mode == "push":
+                res = portal_sync.push_to_portal(
+                    self.state_dict,
+                    sync_settings=True,
+                    progress_cb=lambda msg: self.progress.emit(msg),
+                )
+            else:
+                res = portal_sync.pull_from_portal(
+                    sync_settings=True,
+                    progress_cb=lambda msg: self.progress.emit(msg),
+                )
+            self.completed.emit(self.mode, res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class _PortalPollWorker(QThread):
+    """Non-blocking background check for remote portal scheduler revision."""
+    checked = pyqtSignal(int, str)
+
+    def run(self):
+        try:
+            from core import portal_sync
+            info = portal_sync.check_remote_revision()
+            rev = int(info.get("revision", 0) or 0)
+            src = str(info.get("source", "") or "")
+            self.checked.emit(rev, src)
+        except Exception:
+            pass
+
+
 class SchedulerTab(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -729,6 +775,14 @@ class SchedulerTab(QWidget):
         self.anim_frame = 0
         self.active_playing = {}  # session -> (item_index, base_text)
         self.anim_timer.start()
+
+        # Web Portal Cloud Sync state
+        self._sync_worker = None
+        self._poll_worker = None
+        self._last_portal_revision = 0
+        self._portal_poll_timer = QTimer(self)
+        self._portal_poll_timer.setInterval(30000)
+        self._portal_poll_timer.timeout.connect(self._on_portal_poll_tick)
 
         self.init_ui()
         self.load_state()
@@ -780,6 +834,30 @@ class SchedulerTab(QWidget):
         top_layout.addWidget(btn_view_log)
         top_layout.addWidget(self.lbl_status_banner, 1)
         main_layout.addWidget(top_bar, 0)
+
+        # Compact Cloud Sync Bar (Desktop <-> Mobile Web Portal)
+        sync_bar = QWidget()
+        sync_bar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        sync_bar.setFixedHeight(34)
+        sync_layout = QHBoxLayout(sync_bar)
+        sync_layout.setContentsMargins(0, 0, 0, 0)
+        sync_layout.setSpacing(6)
+
+        self.btn_portal_push = QPushButton("☁️ 포털로 올리기 (PC→폰)")
+        self.btn_portal_pull = QPushButton("📥 포털에서 적용 (폰→PC)")
+        self.chk_auto_portal_sync = QCheckBox("🔄 포털 변경 자동 적용")
+        self.lbl_portal_sync_status = QLabel("웹 포털 연동 대기")
+        self.lbl_portal_sync_status.setStyleSheet("color: #8b949e; font-size: 12px;")
+
+        self.btn_portal_push.clicked.connect(self.on_portal_push)
+        self.btn_portal_pull.clicked.connect(self.on_portal_pull)
+        self.chk_auto_portal_sync.toggled.connect(self._on_toggle_auto_portal_sync)
+
+        sync_layout.addWidget(self.btn_portal_push)
+        sync_layout.addWidget(self.btn_portal_pull)
+        sync_layout.addWidget(self.chk_auto_portal_sync)
+        sync_layout.addWidget(self.lbl_portal_sync_status, 1)
+        main_layout.addWidget(sync_bar, 0)
 
         # Splitter for Tabs (Left) and Schedule Table (Right)
         content_splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -1519,6 +1597,89 @@ class SchedulerTab(QWidget):
                 QMessageBox.information(self, "성공", f"스케줄이 성공적으로 저장되었습니다:\n{file_path}")
             except Exception as e:
                 QMessageBox.critical(self, "저장 오류", f"스케줄 파일 저장 중 오류가 발생했습니다:\n{e}")
+
+    def _set_sync_busy(self, busy: bool, msg: str = ""):
+        if hasattr(self, "btn_portal_push"):
+            self.btn_portal_push.setEnabled(not busy)
+        if hasattr(self, "btn_portal_pull"):
+            self.btn_portal_pull.setEnabled(not busy)
+        if msg and hasattr(self, "lbl_portal_sync_status"):
+            self.lbl_portal_sync_status.setText(msg)
+
+    def _on_toggle_auto_portal_sync(self, checked: bool):
+        if checked:
+            self._portal_poll_timer.start()
+            self.lbl_portal_sync_status.setText("🔄 30초마다 포털 변경 감시 중")
+        else:
+            self._portal_poll_timer.stop()
+            self.lbl_portal_sync_status.setText("웹 포털 자동 감시 꺼짐")
+
+    def _on_portal_poll_tick(self):
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
+        if self._poll_worker is not None and self._poll_worker.isRunning():
+            return
+        if any(t.isRunning() for t in self.play_threads.values()):
+            return
+        worker = _PortalPollWorker(parent=self)
+        worker.checked.connect(self._on_portal_poll_result)
+        self._poll_worker = worker
+        worker.start()
+
+    def _on_portal_poll_result(self, rev: int, src: str):
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
+        if any(t.isRunning() for t in self.play_threads.values()):
+            return
+        if src == "web" and rev > self._last_portal_revision:
+            self._start_portal_sync("pull", auto_triggered=True)
+
+    def on_portal_push(self):
+        self._start_portal_sync("push", auto_triggered=False)
+
+    def on_portal_pull(self):
+        self._start_portal_sync("pull", auto_triggered=False)
+
+    def _start_portal_sync(self, mode: str, auto_triggered: bool = False):
+        if self._sync_worker is not None and self._sync_worker.isRunning():
+            return
+        self._set_sync_busy(True, "☁️ 클라우드 동기화 진행 중...")
+        state_dict = self._get_state_dict() if mode == "push" else None
+        worker = PortalSyncWorker(mode, state_dict=state_dict, parent=self)
+        worker.progress.connect(lambda m: self.lbl_portal_sync_status.setText(m))
+        worker.completed.connect(lambda m, res: self._on_portal_sync_done(m, res, auto_triggered))
+        worker.failed.connect(lambda err: self._on_portal_sync_failed(err, auto_triggered))
+        self._sync_worker = worker
+        worker.start()
+
+    def _on_portal_sync_done(self, mode: str, res: dict, auto_triggered: bool):
+        self._set_sync_busy(False)
+        rev = int(res.get("revision", 0) or 0)
+        if rev:
+            self._last_portal_revision = rev
+        now_hm = datetime.now().strftime("%H:%M:%S")
+        if mode == "push":
+            up_cnt = res.get("uploaded_files", 0)
+            skip_cnt = res.get("skipped_files", 0)
+            msg = f"✅ 포털 업로드 완료 (Rev #{rev} · 신규 {up_cnt}곡 / 기존 {skip_cnt}곡 · {now_hm})"
+            self.lbl_portal_sync_status.setText(msg)
+            self._set_status_banner(msg, "ok")
+        else:
+            remote_state = res.get("state") or {}
+            self._apply_state_dict(remote_state)
+            self.save_state()
+            dl_cnt = res.get("downloaded_files", 0)
+            msg = f"📥 포털 스케줄 적용 완료 (Rev #{rev} · 내려받기 {dl_cnt}곡 · {now_hm})"
+            self.lbl_portal_sync_status.setText(msg)
+            self._set_status_banner(msg, "ok")
+            if not auto_triggered:
+                QMessageBox.information(self, "포털 동기화 완료", msg)
+
+    def _on_portal_sync_failed(self, err: str, auto_triggered: bool):
+        self._set_sync_busy(False, f"⚠️ 동기화 오류: {err[:60]}")
+        _log_scheduler(f"[포털 동기화 실패] {err}")
+        if not auto_triggered:
+            QMessageBox.warning(self, "포털 동기화 오류", f"동기화 중 오류가 발생했습니다:\n{err}")
 
     def load_from_file(self):
         file_path, _ = QFileDialog.getOpenFileName(

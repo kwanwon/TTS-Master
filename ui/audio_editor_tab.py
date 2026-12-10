@@ -301,8 +301,11 @@ class _BgmProbeWorker(QThread):
         self.file_path = file_path
 
     def run(self):
-        from core.jump_rope_engine import JumpRopeEngine
-        info = JumpRopeEngine.detect_bgm_beat_grid(self.file_path)
+        try:
+            from core.jump_rope_engine import JumpRopeEngine
+            info = JumpRopeEngine.detect_bgm_beat_grid(self.file_path)
+        except Exception:
+            info = {"bpm": None, "first_beat_sec": 0.0, "duration_sec": 0.0}
         self.finished_probe.emit(info)
 
 
@@ -342,6 +345,7 @@ class BgmEightBeatWorker(QThread):
                     pass
 
             import edge_tts
+            import utils.edge_tts_patch  # noqa: F401
             from pydub import AudioSegment
             from core.jump_rope_engine import JumpRopeEngine, _trim_silence
 
@@ -423,6 +427,11 @@ class BgmEightBeatWorker(QThread):
                     self.progress.emit(10 + int(65 * (i + 1) / total_u), f"구령 음성 준비 중... ({i + 1}/{total_u})")
 
             asyncio.run(_synth_all())
+
+            if count_events and not cache_paths:
+                raise RuntimeError(
+                    "구령 음성(TTS) 합성에 실패했습니다. 인터넷 연결 상태를 확인한 뒤 다시 시도해 주세요."
+                )
 
             clips_out: list[dict] = []
             for ev in count_events:
