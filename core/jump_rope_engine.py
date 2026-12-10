@@ -105,9 +105,13 @@ JR_CADENCE_LABELS: Dict[str, str] = {
     "beat_8x2": "16박자 (8박자 × 2마디)",
     "beat_8x4": "32박자 (8박자 × 4마디 · 표준)",
     "beat_8x8": "64박자 (8박자 × 8마디)",
+    "reps_3": "3회 정확 카운트 (긴줄 입문)",
+    "reps_5x2": "앞뒤 전환 양쪽 5바퀴 (5회+전환+5회)",
     "reps_10": "10회 연속 카운트",
     "reps_20": "20회 연속 카운트",
     "reps_30": "30회 연속 카운트",
+    "reps_50": "🐣 유치부 급수 심사 (50개 카운트)",
+    "reps_100": "🏆 초등부 급수 심사 (100개 카운트)",
     "speed_30s": "30초 스피드 측정",
     "speed_60s": "60초 스피드 측정",
     "practice_60s": "1분 연습 타이머 (휘슬 + 30초·10초 알림)",
@@ -213,9 +217,23 @@ _RHYTHMIC_CADENCES = {
     "beat_8x2",
     "beat_8x4",
     "beat_8x8",
+    "reps_3",
+    "reps_5x2",
     "reps_10",
     "reps_20",
     "reps_30",
+    "reps_50",
+    "reps_100",
+}
+
+_OVERRIDABLE_CADENCES = set(_BEAT_CADENCE_BEATS) | {
+    "reps_10",
+    "reps_20",
+    "reps_30",
+    "reps_50",
+    "reps_100",
+    "practice_60s",
+    "practice_90s",
 }
 
 
@@ -1332,18 +1350,26 @@ JR_PRESETS: Dict[str, Dict[str, Any]] = {
     },
 }
 
+from core.jump_rope_grades import GRADE_JR_MOVEMENTS, JR_GRADE_PRESETS  # noqa: E402
+
+MASTER_JR_MOVEMENTS.extend(GRADE_JR_MOVEMENTS)
+JR_PRESETS.update(JR_GRADE_PRESETS)
+
 
 def extract_curriculum_text(file_path: str) -> str:
     """
     Extracts structured plain text from curriculum/lesson-plan files
-    (.xlsx, .docx, .pdf, .csv, .txt, .md, .json).
-    Includes stdlib zipfile/XML fallbacks for .xlsx and .docx tables so it works
+    (.hwpx, .xlsx, .docx, .pdf, .csv, .txt, .md, .json).
+    Includes stdlib zipfile/XML parsers for .hwpx, .xlsx and .docx tables so it works
     reliably even in packaged app environments.
     """
     if not file_path or not os.path.exists(file_path):
         return ""
     ext = os.path.splitext(file_path)[1].lower()
     try:
+        if ext == ".hwpx":
+            return _extract_hwpx_with_tables(file_path)
+
         if ext == ".xlsx":
             try:
                 import openpyxl
@@ -1485,6 +1511,53 @@ def _extract_docx_with_tables(file_path: str) -> str:
                         row_cells.append(cell_txt)
                 if row_cells:
                     lines.append(" | ".join(row_cells))
+    return "\n".join(lines).strip()
+
+
+def _extract_hwpx_with_tables(file_path: str) -> str:
+    """Extracts paragraphs and table rows from Hangul HWPX files using stdlib zipfile + XML."""
+    def _text_of(el: ET.Element) -> str:
+        parts = [t.text for t in el.iter() if t.tag.split("}")[-1] == "t" and t.text]
+        return " ".join("".join(parts).split())
+
+    lines: List[str] = []
+    with zipfile.ZipFile(file_path, "r") as zf:
+        names = zf.namelist()
+        sections = sorted(n for n in names if n.startswith("Contents/section") and n.endswith(".xml"))
+        for sec in sections:
+            root = ET.fromstring(zf.read(sec))
+            for child in root:
+                tables = [e for e in child.iter() if e.tag.split("}")[-1] == "tbl"]
+                if tables:
+                    for tbl in tables:
+                        for tr in tbl:
+                            if tr.tag.split("}")[-1] != "tr":
+                                continue
+                            cells: List[str] = []
+                            for tc in tr:
+                                if tc.tag.split("}")[-1] != "tc":
+                                    continue
+                                p_texts = []
+                                for p in tc.iter():
+                                    if p.tag.split("}")[-1] == "p":
+                                        pt = _text_of(p)
+                                        if pt:
+                                            p_texts.append(pt)
+                                cell_txt = " ".join(p_texts).strip()
+                                if cell_txt:
+                                    cells.append(cell_txt)
+                            if cells:
+                                lines.append(" | ".join(cells))
+                else:
+                    txt = _text_of(child)
+                    if txt:
+                        lines.append(txt)
+
+        if not lines and "Preview/PrvText.txt" in names:
+            prv = zf.read("Preview/PrvText.txt").decode("utf-8", errors="replace").strip()
+            if prv:
+                return prv
+
     return "\n".join(lines).strip()
 
 
@@ -2045,11 +2118,12 @@ class JumpRopeEngine:
         mode = params.get("coaching_mode", "detailed")
         lang_order = params.get("lang_order", "en_first")
         bpm = max(70, min(180, int(params.get("tempo_bpm", 120) or 120)))
+        use_movement_bpm = bool(params.get("use_movement_bpm", False))
         count_style = params.get("count_style", "groovy_phrase")
         if count_style not in JR_COUNT_STYLES:
             count_style = "groovy_phrase"
         beat_override = (params.get("beat_override") or "").strip()
-        if beat_override not in _BEAT_CADENCE_BEATS:
+        if beat_override not in _OVERRIDABLE_CADENCES:
             beat_override = ""
         signal_type = params.get("signal_type", "next_voice")
         trans_gap = float(params.get("transition_gap_sec", 0.55))
@@ -2131,8 +2205,12 @@ class JumpRopeEngine:
             mov_id = mov.get("id", f"jr_{m_idx}")
             mov_stage = mov.get("stage", "stage_2_basics")
             cadence = mov.get("cadence_type", "beat_8x4")
-            if beat_override and cadence in _BEAT_CADENCE_BEATS:
-                cadence = beat_override
+            entry_style = (mov.get("entry_style") or "").strip()
+            mov_bpm = max(70, min(180, int(mov.get("default_bpm", bpm) or bpm))) if use_movement_bpm else bpm
+            mov_beat_sec = 60.0 / mov_bpm
+            if beat_override and cadence in _RHYTHMIC_CADENCES:
+                if not (beat_override in ("reps_50", "reps_100") and entry_style):
+                    cadence = beat_override
             mov_name, coach_text = cls.get_movement_text(mov, lg, mode, lang_order=lang_order)
             wait_sec = float(mov.get("wait_after_sec", 0.0) or 0.0)
             is_rhythmic = cadence in _RHYTHMIC_CADENCES
@@ -2200,10 +2278,38 @@ class JumpRopeEngine:
                     wait_sec if (cadence == "cue_only" and wait_sec > 0) else 0.25
                 )
 
-            # (3) Pre-cue ("5, 6! 7, 8!" or 4-beat pick-up) locked to exact BPM grid
+            # (3) Pre-cue ("5, 6! 7, 8!" or Long-Rope/Double-Dutch entry) locked to movement BPM
             if is_rhythmic and use_pre_cue:
-                if cadence in ("beat_2", "beat_4"):
-                    pre_slot = round(2 * beat_sec, 4)
+                if entry_style in ("long_rope", "double_dutch"):
+                    if lg == "kr":
+                        watch_txt = "쌍줄 박자 보고!" if entry_style == "double_dutch" else "박자 보고!"
+                        entry_steps = [(watch_txt, 2), ("하나!", 1), ("둘!", 1), ("셋!", 1), ("들어가!", 1)]
+                    else:
+                        watch_txt = "Double Dutch, watch!" if entry_style == "double_dutch" else "Watch the rope!"
+                        entry_steps = [(watch_txt, 2), ("One!", 1), ("Two!", 1), ("Three!", 1), ("Jump in!", 1)]
+                    for txt_step, n_beats in entry_steps:
+                        pre_slot = round(n_beats * mov_beat_sec, 4)
+                        events.append({
+                            "time": round(curr_time, 2),
+                            "type": "pre_cue",
+                            "text": txt_step,
+                            "force_en": lg != "kr",
+                            "sound_file": "",
+                            "track": 3,
+                            "duration": round(min(pre_slot * 0.86, 0.72 if n_beats >= 2 else 0.38), 2),
+                            "min_step_sec": pre_slot,
+                            "grid_locked": True,
+                            "grid_slot_sec": pre_slot,
+                            "beat_active": True,
+                            "bpm": mov_bpm,
+                            "stage": mov_stage,
+                            "stage_folder": s_folder,
+                            "movement_id": mov_id,
+                            "movement_name": mov_name,
+                        })
+                        curr_time += pre_slot
+                elif cadence in ("beat_2", "beat_4"):
+                    pre_slot = round(2 * mov_beat_sec, 4)
                     events.append({
                         "time": round(curr_time, 2),
                         "type": "pre_cue",
@@ -2216,7 +2322,7 @@ class JumpRopeEngine:
                         "grid_locked": True,
                         "grid_slot_sec": pre_slot,
                         "beat_active": True,
-                        "bpm": bpm,
+                        "bpm": mov_bpm,
                         "stage": mov_stage,
                         "stage_folder": s_folder,
                         "movement_id": mov_id,
@@ -2229,7 +2335,7 @@ class JumpRopeEngine:
                         if lg == "kr"
                         else ["Five!", "Six!", "Seven!", "Eight!"]
                     )
-                    pre_slot = round(beat_sec, 4)
+                    pre_slot = round(mov_beat_sec, 4)
                     for pw in pre_words:
                         events.append({
                             "time": round(curr_time, 2),
@@ -2243,7 +2349,7 @@ class JumpRopeEngine:
                             "grid_locked": True,
                             "grid_slot_sec": pre_slot,
                             "beat_active": True,
-                            "bpm": bpm,
+                            "bpm": mov_bpm,
                             "stage": mov_stage,
                             "stage_folder": s_folder,
                             "movement_id": mov_id,
@@ -2256,7 +2362,7 @@ class JumpRopeEngine:
                         if lg == "kr"
                         else ["Five, six!", "Seven, eight!"]
                     )
-                    pre_slot = round(2 * beat_sec, 4)
+                    pre_slot = round(2 * mov_beat_sec, 4)
                     for pw in pre_pairs:
                         events.append({
                             "time": round(curr_time, 2),
@@ -2270,7 +2376,7 @@ class JumpRopeEngine:
                             "grid_locked": True,
                             "grid_slot_sec": pre_slot,
                             "beat_active": True,
-                            "bpm": bpm,
+                            "bpm": mov_bpm,
                             "stage": mov_stage,
                             "stage_folder": s_folder,
                             "movement_id": mov_id,
@@ -2284,7 +2390,7 @@ class JumpRopeEngine:
                     cadence=cadence,
                     lang=lg,
                     start_time=curr_time,
-                    bpm=bpm,
+                    bpm=mov_bpm,
                     stage=mov_stage,
                     stage_folder=s_folder,
                     movement_id=mov_id,
@@ -2293,6 +2399,50 @@ class JumpRopeEngine:
                 )
                 events.extend(cad_events)
                 curr_time += cad_dur
+
+                if entry_style in ("long_rope", "double_dutch"):
+                    events.append({
+                        "time": round(curr_time, 2),
+                        "type": "bell",
+                        "text": "[긴줄 통과 완료]",
+                        "sound_file": "stage_bell.wav",
+                        "track": 1,
+                        "duration": 0.65,
+                        "wait_after_sec": 0.15,
+                        "bpm": mov_bpm,
+                        "stage": mov_stage,
+                        "stage_folder": s_folder,
+                        "movement_id": mov_id,
+                        "movement_name": mov_name,
+                    })
+                    curr_time += 0.80
+                    if entry_style == "double_dutch":
+                        exit_txt = (
+                            "성공! 쌍줄 밖으로 안전하게 빠져나옵니다!"
+                            if lg == "kr"
+                            else ("Nice! Exit the twin ropes safely!" if lg in ENGLISH_ONLY_LANGS else "성공! Exit the twin ropes cleanly!")
+                        )
+                    else:
+                        exit_txt = (
+                            "통과! 안전하게 빠져나옵니다!"
+                            if lg == "kr"
+                            else ("Great! Exit the rope safely!" if lg in ENGLISH_ONLY_LANGS else "통과! Exit safely!")
+                        )
+                    exit_dur = max(1.4, len(exit_txt) * (0.095 if lg == "kr" else 0.068))
+                    events.append({
+                        "time": round(curr_time, 2),
+                        "type": "voice",
+                        "text": exit_txt,
+                        "sound_file": "",
+                        "track": 2,
+                        "duration": round(exit_dur, 2),
+                        "wait_after_sec": 0.30,
+                        "stage": mov_stage,
+                        "stage_folder": s_folder,
+                        "movement_id": mov_id,
+                        "movement_name": mov_name,
+                    })
+                    curr_time += exit_dur + 0.30
 
             # (5) Post-intense recovery (2단뛰기, 하이니, 스피드 측정 등)
             if mov.get("needs_recovery") and recovery_mode != "none":
@@ -2593,9 +2743,146 @@ class JumpRopeEngine:
                             _append_phrase(cues[(b_idx - 1) % len(cues)], 2)
                             _append_hold(2)
 
+        elif cadence == "reps_3":
+            rep_step = round(max(0.45, min(0.72, beat_sec)), 4)
+            words = ["One!", "Two!", "Three!"] if use_en else ["하나!", "둘!", "셋!"]
+            for w in words:
+                evs.append(
+                    _mk(
+                        "count",
+                        w,
+                        round(min(0.40, rep_step * 0.85), 2),
+                        min_step=rep_step,
+                        beat_active=True,
+                        force_en=use_en,
+                        grid_locked=True,
+                        grid_slot_sec=rep_step,
+                    )
+                )
+                t += rep_step
+
+        elif cadence == "reps_5x2":
+            rep_step = round(max(0.45, min(0.72, beat_sec)), 4)
+            turn_slot = round(max(0.85, 2.0 * rep_step), 4)
+            front_lbl = "Front!" if use_en else "앞으로!"
+            turn_lbl = "Turn around!" if use_en else "바로 돌아서!"
+            five_words = ["One!", "Two!", "Three!", "Four!", "Five!"] if use_en else ["하나!", "둘!", "셋!", "넷!", "다섯!"]
+
+            evs.append(
+                _mk(
+                    "pre_cue",
+                    front_lbl,
+                    round(min(0.45, rep_step * 0.88), 2),
+                    min_step=rep_step,
+                    beat_active=True,
+                    force_en=use_en,
+                    grid_locked=True,
+                    grid_slot_sec=rep_step,
+                )
+            )
+            t += rep_step
+            for w in five_words:
+                evs.append(
+                    _mk(
+                        "count",
+                        w,
+                        round(min(0.40, rep_step * 0.85), 2),
+                        min_step=rep_step,
+                        beat_active=True,
+                        force_en=use_en,
+                        grid_locked=True,
+                        grid_slot_sec=rep_step,
+                    )
+                )
+                t += rep_step
+            evs.append(
+                _mk(
+                    "pre_cue",
+                    turn_lbl,
+                    round(min(0.80, turn_slot * 0.86), 2),
+                    min_step=turn_slot,
+                    beat_active=True,
+                    force_en=use_en,
+                    grid_locked=True,
+                    grid_slot_sec=turn_slot,
+                )
+            )
+            t += turn_slot
+            for w in five_words:
+                evs.append(
+                    _mk(
+                        "count",
+                        w,
+                        round(min(0.40, rep_step * 0.85), 2),
+                        min_step=rep_step,
+                        beat_active=True,
+                        force_en=use_en,
+                        grid_locked=True,
+                        grid_slot_sec=rep_step,
+                    )
+                )
+                t += rep_step
+
+        elif cadence in ("reps_50", "reps_100"):
+            cycles = 5 if cadence == "reps_50" else 10
+            slot_step = round(max(0.42, min(0.68, beat_sec)), 4)
+            kr_units = ["하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
+            kr_tens = ["열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔", "백"]
+            en_units = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+            en_tens = ["Ten", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety", "One hundred"]
+            units = en_units if use_en else kr_units
+            tens = en_tens if use_en else kr_tens
+
+            for c_idx in range(cycles):
+                for u in units:
+                    evs.append(
+                        _mk(
+                            "count",
+                            f"{u}!",
+                            round(min(0.38, slot_step * 0.84), 2),
+                            min_step=slot_step,
+                            beat_active=True,
+                            force_en=use_en,
+                            grid_locked=True,
+                            grid_slot_sec=slot_step,
+                        )
+                    )
+                    t += slot_step
+                evs.append(
+                    _mk(
+                        "count",
+                        f"{tens[c_idx]}!",
+                        round(min(0.42, slot_step * 0.90), 2),
+                        min_step=slot_step,
+                        beat_active=True,
+                        force_en=use_en,
+                        grid_locked=True,
+                        grid_slot_sec=slot_step,
+                    )
+                )
+                t += slot_step
+
+            evs.append(_mk("bell", "[급수 목표 달성]", 0.65, wait_after=0.15, track=1, sound_file="stage_bell.wav"))
+            t += 0.80
+            if cadence == "reps_50":
+                done_txt = (
+                    "50개 완료! 유치부 급수 통과입니다!"
+                    if lg == "kr"
+                    else ("Fifty jumps complete! Kindergarten grade passed!" if lg in ENGLISH_ONLY_LANGS else "50개 완료! Fifty jumps complete!")
+                )
+            else:
+                done_txt = (
+                    "100개 완료! 초등부 급수 통과! 아주 잘했습니다!"
+                    if lg == "kr"
+                    else ("One hundred complete! Elementary grade passed!" if lg in ENGLISH_ONLY_LANGS else "100개 완료! One hundred complete!")
+                )
+            done_dur = max(1.6, len(done_txt) * (0.095 if lg == "kr" else 0.068))
+            evs.append(_mk("voice", done_txt, round(done_dur, 2), wait_after=0.5, track=2))
+            t += done_dur + 0.5
+
         elif cadence in ("reps_10", "reps_20", "reps_30"):
             total_reps = 10 if cadence == "reps_10" else (20 if cadence == "reps_20" else 30)
-            rep_step = round(max(0.38, min(0.55, beat_sec * 0.92)), 4)
+            rep_step = round(max(0.40, min(0.68, beat_sec)), 4)
             kr_nums = [
                 "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉", "열",
                 "열하나", "열둘", "열셋", "열넷", "열다섯", "열여섯", "열일곱", "열여덟", "열아홉", "스물",
@@ -2824,6 +3111,10 @@ class JumpRopeEngine:
             if ev.get("beat_active"):
                 ev_bpm = int(ev.get("bpm", 120) or 120)
                 if active_win_start_ms is None:
+                    active_win_start_ms = int(curr_t * 1000)
+                    active_win_bpm = ev_bpm
+                elif ev_bpm != active_win_bpm:
+                    beat_windows.append((active_win_start_ms, int(curr_t * 1000), active_win_bpm))
                     active_win_start_ms = int(curr_t * 1000)
                     active_win_bpm = ev_bpm
             else:

@@ -283,21 +283,24 @@ class JumpRopeSynthThread(QThread):
             tier_en_rate = get_english_speech_rate(lang)
             bpm = int(self.params.get("tempo_bpm", 120) or 120)
 
-            self.progress.emit(10, f"음성 구령 합성 중... (총 {total_v}개 구간)")
+            self.progress.emit(10, f"음성 구령 병렬 합성 중... (총 {total_v}개 구간)")
 
+            unique_tasks: List[Dict[str, Any]] = []
+            seen_keys = set()
             for idx, ev in enumerate(voice_events):
                 raw_text = ev["text"].strip()
                 if not raw_text:
                     continue
                 ev_type = ev.get("type", "voice")
+                ev_bpm = int(ev.get("bpm", bpm) or bpm)
                 force_en = bool(ev.get("force_en", False))
 
                 if ev_type == "next_voice":
                     ko_rate, ev_en_rate, tight_trim, force_en = "+8%", "+8%", True, True
                 elif ev_type in ("count", "pre_cue"):
                     cnt_rate = (
-                        "+34%" if bpm >= 146
-                        else ("+26%" if bpm >= 130 else ("+18%" if bpm >= 114 else "+10%"))
+                        "+34%" if ev_bpm >= 146
+                        else ("+26%" if ev_bpm >= 130 else ("+18%" if ev_bpm >= 114 else "+10%"))
                     )
                     ko_rate, ev_en_rate, tight_trim = cnt_rate, cnt_rate, True
                 else:
@@ -312,47 +315,82 @@ class JumpRopeSynthThread(QThread):
                     f"jr_{lang}_{ko_voice}_{en_voice}_{ko_rate}_{ev_en_rate}_"
                     f"{tight_trim}_{force_en}_{grid_slot_ms}_{raw_text}"
                 )
-                if cache_key in voice_cache and os.path.exists(voice_cache[cache_key]):
-                    ev["sound_file"] = voice_cache[cache_key]
-                else:
+                ev["_cache_key"] = cache_key
+                if cache_key not in seen_keys:
+                    seen_keys.add(cache_key)
                     v_path = os.path.join(
                         "projects", "temp_tts", f"jr_{abs(hash(cache_key))}_{idx}_{uuid.uuid4().hex[:4]}.wav"
                     )
-                    asyncio.run(
-                        self._synth_bilingual_text(
-                            raw_text,
-                            v_path,
-                            lang,
-                            ko_voice,
-                            en_voice,
-                            rate=ko_rate,
-                            tight_trim=tight_trim,
-                            force_en=force_en,
-                            en_rate=ev_en_rate,
-                        )
-                    )
-                    if grid_slot_ms >= 140 and os.path.exists(v_path):
+                    unique_tasks.append({
+                        "key": cache_key,
+                        "text": raw_text,
+                        "ko_rate": ko_rate,
+                        "en_rate": ev_en_rate,
+                        "tight_trim": tight_trim,
+                        "force_en": force_en,
+                        "grid_slot_ms": grid_slot_ms,
+                        "path": v_path,
+                    })
+
+            async def _batch_synth():
+                sem = asyncio.Semaphore(4)
+                done_cnt = 0
+                total_u = max(1, len(unique_tasks))
+
+                async def _run_one(item: Dict[str, Any]):
+                    nonlocal done_cnt
+                    v_path = item["path"]
+                    try:
+                        async with sem:
+                            ok = await self._synth_bilingual_text(
+                                item["text"],
+                                v_path,
+                                lang,
+                                ko_voice,
+                                en_voice,
+                                rate=item["ko_rate"],
+                                tight_trim=item["tight_trim"],
+                                force_en=item["force_en"],
+                                en_rate=item["en_rate"],
+                            )
+                    except Exception:
+                        ok = False
+
+                    if ok and item["grid_slot_ms"] >= 140 and os.path.exists(v_path):
                         try:
                             seg = AudioSegment.from_file(v_path)
-                            if len(seg) > grid_slot_ms:
-                                ratio = min(1.22, len(seg) / float(grid_slot_ms))
+                            g_ms = item["grid_slot_ms"]
+                            if len(seg) > g_ms:
+                                ratio = min(1.22, len(seg) / float(g_ms))
                                 if ratio > 1.01:
                                     orig_sr = seg.frame_rate
                                     seg = seg._spawn(
                                         seg.raw_data,
                                         overrides={"frame_rate": int(round(orig_sr * ratio))},
                                     ).set_frame_rate(orig_sr)
-                                if len(seg) > grid_slot_ms:
-                                    seg = seg[:grid_slot_ms].fade_out(min(25, len(seg) // 4))
+                                if len(seg) > g_ms:
+                                    seg = seg[:g_ms].fade_out(min(25, len(seg) // 4))
                                 seg.export(v_path, format="wav")
                             dur_cache[v_path] = round(len(seg) / 1000.0, 2)
                         except Exception:
                             pass
-                    voice_cache[cache_key] = v_path
-                    ev["sound_file"] = v_path
 
-                sf_p = ev.get("sound_file", "")
+                    if os.path.exists(v_path):
+                        voice_cache[item["key"]] = v_path
+                    done_cnt += 1
+                    pct = 10 + int(45 * done_cnt / total_u)
+                    self.progress.emit(pct, f"구령 합성 중... ({done_cnt}/{total_u})")
+
+                if unique_tasks:
+                    await asyncio.gather(*[_run_one(it) for it in unique_tasks])
+
+            asyncio.run(_batch_synth())
+
+            for ev in voice_events:
+                ck = ev.get("_cache_key", "")
+                sf_p = voice_cache.get(ck, "")
                 if sf_p and os.path.exists(sf_p):
+                    ev["sound_file"] = sf_p
                     if sf_p in dur_cache:
                         ev["duration"] = dur_cache[sf_p]
                     else:
@@ -362,9 +400,6 @@ class JumpRopeSynthThread(QThread):
                             ev["duration"] = d_sec
                         except Exception:
                             pass
-
-                pct = 10 + int(45 * (idx + 1) / max(1, total_v))
-                self.progress.emit(pct, f"구령 합성 중... ({idx + 1}/{total_v})")
 
             for ev in events:
                 if ev["type"] in ("bell", "beep", "whistle"):
@@ -569,7 +604,7 @@ class JumpRopeSynthThread(QThread):
             if ev.get("type") == "next_voice":
                 continue
             mid = ev.get("movement_id", "")
-            if not mid or mid in ("__start__", "__end__"):
+            if not mid or mid in ("__start__", "__end__", "__bgm_fill__"):
                 continue
             if mid not in group_map:
                 grp = {
@@ -1020,7 +1055,7 @@ class JumpRopeTab(QWidget):
         urls = event.mimeData().urls()
         if not urls:
             return
-        doc_exts = {".xlsx", ".docx", ".pdf", ".csv", ".txt", ".md", ".json"}
+        doc_exts = {".hwpx", ".xlsx", ".docx", ".pdf", ".csv", ".txt", ".md", ".json"}
         audio_exts = {".mp3", ".wav", ".ogg", ".m4a", ".flac"}
         audio_files: List[str] = []
         doc_file: Optional[str] = None
@@ -1060,7 +1095,7 @@ class JumpRopeTab(QWidget):
 
         self.btn_load_curriculum = QPushButton("📂 지도표 파일 넣기 (진도 자동 세분화)")
         self.btn_load_curriculum.setToolTip(
-            "엑셀(.xlsx), 워드(.docx), PDF, CSV, TXT 지도표 파일을 넣으면 진도별 단계로 자동 세분화합니다.\n"
+            "한글(.hwpx), 엑셀(.xlsx), 워드(.docx), PDF, CSV, TXT 지도표 파일을 넣으면 진도별 단계로 자동 세분화합니다.\n"
             "(창으로 파일을 바로 끌어다 놓아도 됩니다)"
         )
         self.btn_load_curriculum.setStyleSheet(
@@ -1253,10 +1288,14 @@ class JumpRopeTab(QWidget):
         row_bpm.addWidget(self.btn_apply_bgm_bpm)
 
         row_bpm.addSpacing(8)
-        row_bpm.addWidget(QLabel("<b>박자 길이:</b>"))
+        row_bpm.addWidget(QLabel("<b>박자·심사:</b>"))
         self.combo_beat_override = QComboBox()
         for ov_lbl, ov_val in (
-            ("동작별 기본 유지", ""),
+            ("동작별 기본 유지 (난이도 맞춤)", ""),
+            ("🐣 유치부 급수 심사 (50개 카운트)", "reps_50"),
+            ("🏆 초등부 급수 심사 (100개 카운트)", "reps_100"),
+            ("⏱️ 급수 1분 30초 연습 (휘슬)", "practice_90s"),
+            ("🔢 기본 30개 카운트", "reps_30"),
             ("전체 2박자 (짧은 전환)", "beat_2"),
             ("전체 4박자 (1마디)", "beat_4"),
             ("전체 8박자 (8비트)", "beat_8"),
@@ -1279,8 +1318,14 @@ class JumpRopeTab(QWidget):
         self.chk_beat_guide.setChecked(True)
         self.chk_beat_guide.toggled.connect(lambda: self._autosave_state())
 
+        self.chk_movement_bpm = QCheckBox("🎯 난이도별 맞춤 BPM")
+        self.chk_movement_bpm.setChecked(False)
+        self.chk_movement_bpm.setToolTip("켜면 각 급수·긴줄 동작의 난이도에 맞춘 전용 BPM 템포를 자동 적용합니다.")
+        self.chk_movement_bpm.toggled.connect(lambda: self._autosave_and_refresh_summary())
+
         row_rhythm.addWidget(self.chk_pre_cue)
         row_rhythm.addWidget(self.chk_beat_guide)
+        row_rhythm.addWidget(self.chk_movement_bpm)
         row_rhythm.addSpacing(8)
         row_rhythm.addWidget(QLabel("<b>구령 스타일:</b>"))
         self.combo_count_style = QComboBox()
@@ -1699,7 +1744,7 @@ class JumpRopeTab(QWidget):
                 new_moves.append(m)
         if not pdata.get("custom_stages"):
             for m in MASTER_JR_MOVEMENTS:
-                if m["id"] not in target_set and not m["id"].startswith("jr_tue_"):
+                if m["id"] not in target_set and not m["id"].startswith(("jr_tue_", "jr_g", "jr_lr")):
                     mc = copy.deepcopy(m)
                     mc["enabled"] = False
                     new_moves.append(mc)
@@ -1715,10 +1760,20 @@ class JumpRopeTab(QWidget):
             self.lbl_curriculum_badge.setText(
                 "📌 현재 구성: BGM 풀곡 8박자 자동 생성 (곡 속도 자동 맞춤 · 끝까지 8박자)"
             )
+        elif pkey.startswith("jr_grade_"):
+            self.lbl_curriculum_badge.setText(
+                f"📌 현재 구성: 개인 급수줄넘기 ({len(self.current_stages)}단계 · {len(target_ids)}종목) — 심사땐 위 [박자·심사]에서 유치부 50 / 초등부 100 선택 또는 [폴더별 MP3] 일괄 생성!"
+            )
+        elif pkey.startswith("jr_long_rope_"):
+            self.lbl_curriculum_badge.setText(
+                f"📌 현재 구성: 긴줄넘기·쌍줄넘기 ({len(self.current_stages)}단계 · {len(target_ids)}종목) — 들어가기·빠져나오기 구령 자동 포함!"
+            )
         else:
             self.lbl_curriculum_badge.setText(
                 "📌 현재 구성: 기본 음악줄넘기 진도 (0.줄잡기 ➔ 1.몸풀기 ➔ 2.기본기 ➔ 3.응용 ➔ 4.고난도 ➔ 5.마무리)"
             )
+
+        self.chk_movement_bpm.setChecked(bool(pdata.get("use_movement_bpm", False)))
 
         if "signal_type" in pdata:
             s_idx = self.combo_signal.findData(pdata["signal_type"])
@@ -1842,7 +1897,7 @@ class JumpRopeTab(QWidget):
             self,
             "음악줄넘기 지도표 / 수련계획표 파일 선택",
             "",
-            "지도표 파일 (*.xlsx *.docx *.pdf *.csv *.txt *.md *.json);;모든 파일 (*)",
+            "지도표 파일 (*.hwpx *.xlsx *.docx *.pdf *.csv *.txt *.md *.json);;모든 파일 (*)",
         )
         if fp:
             self.load_curriculum_file_path(fp)
@@ -2271,6 +2326,7 @@ class JumpRopeTab(QWidget):
                 "lang_order": self.get_current_lang_order(),
                 "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
                 "tempo_bpm": bpm,
+                "use_movement_bpm": self.chk_movement_bpm.isChecked(),
                 "count_style": self.combo_count_style.currentData() or "groovy_phrase",
                 "beat_override": self.combo_beat_override.currentData() or "",
                 "use_pre_cue": self.chk_pre_cue.isChecked(),
@@ -2382,6 +2438,7 @@ class JumpRopeTab(QWidget):
             "lang_order": self.get_current_lang_order(),
             "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
             "tempo_bpm": self.slider_tempo.value(),
+            "use_movement_bpm": self.chk_movement_bpm.isChecked(),
             "count_style": self.combo_count_style.currentData() or "groovy_phrase",
             "beat_override": self.combo_beat_override.currentData() or "",
             "use_pre_cue": self.chk_pre_cue.isChecked(),
@@ -2544,6 +2601,7 @@ class JumpRopeTab(QWidget):
                 self.combo_beat_override.setCurrentIndex(bo_idx)
             self.chk_pre_cue.setChecked(bool(data.get("use_pre_cue", True)))
             self.chk_beat_guide.setChecked(bool(data.get("use_beat_guide", True)))
+            self.chk_movement_bpm.setChecked(bool(data.get("use_movement_bpm", False)))
 
             rec_idx = self.combo_recovery.findData(data.get("recovery_mode", "guide"))
             if rec_idx >= 0:
@@ -2635,6 +2693,7 @@ class JumpRopeTab(QWidget):
             "lang_order": self.get_current_lang_order(),
             "coaching_mode": self.combo_coaching_mode.currentData() or "detailed",
             "tempo_bpm": self.slider_tempo.value(),
+            "use_movement_bpm": self.chk_movement_bpm.isChecked(),
             "count_style": self.combo_count_style.currentData() or "groovy_phrase",
             "beat_override": self.combo_beat_override.currentData() or "",
             "use_pre_cue": self.chk_pre_cue.isChecked(),

@@ -1,6 +1,6 @@
 {
-  "version": "1.9.40",
+  "version": "1.9.41",
   "release_date": "2026-12-10",
   "app_name": "AIMaster_TTS",
-  "description": "오디오 편집기 BGM 끝까지 8박자 구령 import 오류 수정, BPM 분석 안정화 및 PC↔모바일 웹 포털 양방향 클라우드 스케줄 동기화 추가"
+  "description": "급수줄넘기 28종·긴줄/쌍줄넘기 22종 총 50종목 난이도별 자동화, 유치부50/초등부100 심사 카운트, 동작별 맞춤 BPM 및 한글(.hwpx) 지도표 지원 추가"
 }
