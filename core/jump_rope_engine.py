@@ -20,6 +20,7 @@ import re
 import csv
 import json
 import copy
+import uuid
 import hashlib
 import zipfile
 import xml.etree.ElementTree as ET
@@ -127,6 +128,8 @@ JR_CADENCE_LABELS: Dict[str, str] = {
 
 JR_COUNT_STYLES: Dict[str, str] = {
     "groovy_phrase": "🎵 리듬 그루브 구령 (2박자 묶음 · 추천)",
+    "signal_beep": "🔔 신호음 매박자 (띡-톡-톡-톡 · 빠른 템포 추천)",
+    "signal_bar": "🔔 신호음 마디 포인트 (1박·5박만 · 초고속 추천)",
     "every_beat": "🔢 매 박자 카운트 (1·2·3·4… 정확)",
     "bar_accent": "🥁 마디 포인트만 (시작·마지막만 구령)",
     "beat_only": "🎶 구령 없이 리듬 비트만 (음악 집중)",
@@ -2008,12 +2011,17 @@ class JumpRopeEngine:
         end_limit = max(t + 4.0 * beat_sec, float(total_duration_sec or 60.0) - 0.15)
         evs: List[Dict[str, Any]] = []
 
-        def _push(ev_type: str, text: str, n_beats: int):
+        def _push(ev_type: str, text: str, n_beats: int, signal_tone: str = ""):
             nonlocal t
             slot = round(n_beats * beat_sec, 4)
-            dur = slot if ev_type == "beat_hold" else round(min(slot * 0.86, 0.72 if n_beats >= 2 else 0.36), 2)
-            evs.append({
-                "time": round(t, 2),
+            if ev_type == "beat_hold":
+                dur = slot
+            elif ev_type == "signal_beat":
+                dur = 0.08
+            else:
+                dur = round(min(slot * 0.86, 0.72 if n_beats >= 2 else 0.36), 2)
+            ev_d: Dict[str, Any] = {
+                "time": round(t, 3),
                 "type": ev_type,
                 "text": text,
                 "sound_file": "",
@@ -2029,11 +2037,22 @@ class JumpRopeEngine:
                 "stage_folder": stage_folder,
                 "movement_id": movement_id,
                 "movement_name": movement_name,
-            })
+            }
+            if signal_tone:
+                ev_d["signal_tone"] = signal_tone
+            evs.append(ev_d)
             t += slot
 
         if use_pre_cue and (t + 12.0 * beat_sec) <= end_limit:
-            if count_style == "every_beat":
+            if count_style in ("signal_beep", "signal_bar"):
+                for pw, ptone in (
+                    ("🔔 예비 5", "tick"),
+                    ("🔔 예비 6", "tick"),
+                    ("🔔 예비 7", "accent5"),
+                    ("🔔 예비 8", "accent1"),
+                ):
+                    _push("signal_beat", pw, 1, signal_tone=ptone)
+            elif count_style == "every_beat":
                 pre_w = ["다섯!", "여섯!", "일곱!", "여덟!"] if not use_en else ["Five!", "Six!", "Seven!", "Eight!"]
                 for w in pre_w:
                     _push("pre_cue", w, 1)
@@ -2074,7 +2093,28 @@ class JumpRopeEngine:
         bar_idx = 0
         while t + 2.0 * beat_sec <= end_limit + 0.05:
             b8 = bar_idx % 8
-            if count_style == "every_beat":
+            if count_style == "signal_beep":
+                for i in range(8):
+                    if t + beat_sec > end_limit + 0.05:
+                        break
+                    if i == 0:
+                        _push("signal_beat", f"🔔 {b8 + 1}-1박", 1, signal_tone="accent1")
+                    elif i == 4:
+                        _push("signal_beat", f"🔔 {b8 + 1}-5박", 1, signal_tone="accent5")
+                    else:
+                        _push("signal_beat", f"· {i + 1}", 1, signal_tone="tick")
+            elif count_style == "signal_bar":
+                if t + beat_sec <= end_limit + 0.05:
+                    _push("signal_beat", f"🔔 {b8 + 1}마디-1박", 1, signal_tone="accent1")
+                rem_b = min(3, int((end_limit - t + 0.05) // beat_sec))
+                if rem_b > 0:
+                    _push("beat_hold", "", rem_b)
+                if t + beat_sec <= end_limit + 0.05:
+                    _push("signal_beat", f"🔔 {b8 + 1}마디-5박", 1, signal_tone="accent5")
+                rem_b2 = min(3, int((end_limit - t + 0.05) // beat_sec))
+                if rem_b2 > 0:
+                    _push("beat_hold", "", rem_b2)
+            elif count_style == "every_beat":
                 words = (en_bar_beats if use_en else kr_bar_beats)[b8]
                 for w in words:
                     if t + beat_sec > end_limit + 0.05:
@@ -2309,26 +2349,76 @@ class JumpRopeEngine:
                         })
                         curr_time += pre_slot
                 elif cadence in ("beat_2", "beat_4"):
-                    pre_slot = round(2 * mov_beat_sec, 4)
-                    events.append({
-                        "time": round(curr_time, 2),
-                        "type": "pre_cue",
-                        "text": "준비, 고!" if lg == "kr" else "Ready, go!",
-                        "force_en": lg != "kr",
-                        "sound_file": "",
-                        "track": 3,
-                        "duration": round(min(pre_slot * 0.85, 0.72), 2),
-                        "min_step_sec": pre_slot,
-                        "grid_locked": True,
-                        "grid_slot_sec": pre_slot,
-                        "beat_active": True,
-                        "bpm": mov_bpm,
-                        "stage": mov_stage,
-                        "stage_folder": s_folder,
-                        "movement_id": mov_id,
-                        "movement_name": mov_name,
-                    })
-                    curr_time += pre_slot
+                    if count_style in ("signal_beep", "signal_bar"):
+                        pre_slot = round(mov_beat_sec, 4)
+                        for pw, ptone in (("🔔 예비 1", "tick"), ("🔔 예비 2", "accent1")):
+                            events.append({
+                                "time": round(curr_time, 3),
+                                "type": "signal_beat",
+                                "signal_tone": ptone,
+                                "text": pw,
+                                "sound_file": "",
+                                "track": 3,
+                                "duration": 0.08,
+                                "min_step_sec": pre_slot,
+                                "grid_locked": True,
+                                "grid_slot_sec": pre_slot,
+                                "beat_active": True,
+                                "bpm": mov_bpm,
+                                "stage": mov_stage,
+                                "stage_folder": s_folder,
+                                "movement_id": mov_id,
+                                "movement_name": mov_name,
+                            })
+                            curr_time += pre_slot
+                    else:
+                        pre_slot = round(2 * mov_beat_sec, 4)
+                        events.append({
+                            "time": round(curr_time, 2),
+                            "type": "pre_cue",
+                            "text": "준비, 고!" if lg == "kr" else "Ready, go!",
+                            "force_en": lg != "kr",
+                            "sound_file": "",
+                            "track": 3,
+                            "duration": round(min(pre_slot * 0.85, 0.72), 2),
+                            "min_step_sec": pre_slot,
+                            "grid_locked": True,
+                            "grid_slot_sec": pre_slot,
+                            "beat_active": True,
+                            "bpm": mov_bpm,
+                            "stage": mov_stage,
+                            "stage_folder": s_folder,
+                            "movement_id": mov_id,
+                            "movement_name": mov_name,
+                        })
+                        curr_time += pre_slot
+                elif count_style in ("signal_beep", "signal_bar"):
+                    pre_slot = round(mov_beat_sec, 4)
+                    for pw, ptone in (
+                        ("🔔 예비 5", "tick"),
+                        ("🔔 예비 6", "tick"),
+                        ("🔔 예비 7", "accent5"),
+                        ("🔔 예비 8", "accent1"),
+                    ):
+                        events.append({
+                            "time": round(curr_time, 3),
+                            "type": "signal_beat",
+                            "signal_tone": ptone,
+                            "text": pw,
+                            "sound_file": "",
+                            "track": 3,
+                            "duration": 0.08,
+                            "min_step_sec": pre_slot,
+                            "grid_locked": True,
+                            "grid_slot_sec": pre_slot,
+                            "beat_active": True,
+                            "bpm": mov_bpm,
+                            "stage": mov_stage,
+                            "stage_folder": s_folder,
+                            "movement_id": mov_id,
+                            "movement_name": mov_name,
+                        })
+                        curr_time += pre_slot
                 elif count_style == "every_beat":
                     pre_words = (
                         ["다섯!", "여섯!", "일곱!", "여덟!"]
@@ -2668,6 +2758,46 @@ class JumpRopeEngine:
             )
             t += slot
 
+        def _append_signal(
+            tone: str,
+            label: str,
+            n_beats: int = 1,
+            step_sec: Optional[float] = None,
+        ) -> None:
+            nonlocal t
+            slot = round(step_sec if step_sec is not None else (n_beats * beat_sec), 4)
+            ev = _mk(
+                "signal_beat",
+                label,
+                0.08,
+                min_step=slot,
+                beat_active=True,
+                grid_locked=True,
+                grid_slot_sec=slot,
+            )
+            ev["signal_tone"] = tone
+            ev["time"] = round(t, 3)
+            evs.append(ev)
+            t += slot
+
+        def _append_hold_sec(slot_sec: float) -> None:
+            nonlocal t
+            if slot_sec <= 0:
+                return
+            slot = round(slot_sec, 4)
+            evs.append(
+                _mk(
+                    "beat_hold",
+                    "",
+                    slot,
+                    min_step=slot,
+                    beat_active=True,
+                    grid_locked=True,
+                    grid_slot_sec=slot,
+                )
+            )
+            t += slot
+
         if cadence in _BEAT_CADENCE_BEATS:
             total_beats = _BEAT_CADENCE_BEATS[cadence]
             bar_openers_kr = ["둘, 둘!", "셋, 둘!", "넷, 둘!", "다섯, 둘!", "여섯, 둘!", "일곱, 둘!"]
@@ -2680,7 +2810,36 @@ class JumpRopeEngine:
             p34 = "Three, four!" if use_en else "셋, 넷!"
             last_lbl = "Last eight!" if use_en else "마지막!"
 
-            if count_style == "every_beat":
+            if count_style == "signal_beep":
+                for b in range(total_beats):
+                    pos8 = b % 8
+                    bar_no = (b // 8) + 1
+                    if pos8 == 0:
+                        tone = "milestone" if (total_beats >= 16 and b == total_beats - 8) else "accent1"
+                        lbl = f"🔔 {bar_no}-1박"
+                    elif pos8 == 4:
+                        tone = "accent5"
+                        lbl = f"🔔 {bar_no}-5박"
+                    else:
+                        tone = "tick"
+                        lbl = f"· {pos8 + 1}"
+                    _append_signal(tone, lbl, n_beats=1)
+            elif count_style == "signal_bar":
+                if total_beats == 2:
+                    _append_signal("accent1", "🔔 1-1박", n_beats=1)
+                    _append_hold(1)
+                elif total_beats == 4:
+                    _append_signal("accent1", "🔔 1-1박", n_beats=1)
+                    _append_hold(3)
+                else:
+                    n_bars = max(1, total_beats // 8)
+                    for b_idx in range(n_bars):
+                        t1 = "milestone" if (n_bars >= 2 and b_idx == n_bars - 1) else "accent1"
+                        _append_signal(t1, f"🔔 {b_idx + 1}마디-1박", n_beats=1)
+                        _append_hold(3)
+                        _append_signal("accent5", f"🔔 {b_idx + 1}마디-5박", n_beats=1)
+                        _append_hold(3)
+            elif count_style == "every_beat":
                 bars_src = en_bars if use_en else kr_bars
                 flat_words: List[str] = []
                 for b in bars_src:
@@ -2744,25 +2903,31 @@ class JumpRopeEngine:
                             _append_hold(2)
 
         elif cadence == "reps_3":
-            rep_step = round(max(0.45, min(0.72, beat_sec)), 4)
-            words = ["One!", "Two!", "Three!"] if use_en else ["하나!", "둘!", "셋!"]
-            for w in words:
-                evs.append(
-                    _mk(
-                        "count",
-                        w,
-                        round(min(0.40, rep_step * 0.85), 2),
-                        min_step=rep_step,
-                        beat_active=True,
-                        force_en=use_en,
-                        grid_locked=True,
-                        grid_slot_sec=rep_step,
+            is_sig = count_style in ("signal_beep", "signal_bar")
+            rep_step = round(max(0.33 if is_sig else 0.45, min(0.72, beat_sec)), 4)
+            if is_sig:
+                for i, tone in enumerate(("accent1", "tick", "milestone"), 1):
+                    _append_signal(tone, f"🔔 {i}회", step_sec=rep_step)
+            else:
+                words = ["One!", "Two!", "Three!"] if use_en else ["하나!", "둘!", "셋!"]
+                for w in words:
+                    evs.append(
+                        _mk(
+                            "count",
+                            w,
+                            round(min(0.40, rep_step * 0.85), 2),
+                            min_step=rep_step,
+                            beat_active=True,
+                            force_en=use_en,
+                            grid_locked=True,
+                            grid_slot_sec=rep_step,
+                        )
                     )
-                )
-                t += rep_step
+                    t += rep_step
 
         elif cadence == "reps_5x2":
-            rep_step = round(max(0.45, min(0.72, beat_sec)), 4)
+            is_sig = count_style in ("signal_beep", "signal_bar")
+            rep_step = round(max(0.33 if is_sig else 0.45, min(0.72, beat_sec)), 4)
             turn_slot = round(max(0.85, 2.0 * rep_step), 4)
             front_lbl = "Front!" if use_en else "앞으로!"
             turn_lbl = "Turn around!" if use_en else "바로 돌아서!"
@@ -2781,20 +2946,24 @@ class JumpRopeEngine:
                 )
             )
             t += rep_step
-            for w in five_words:
-                evs.append(
-                    _mk(
-                        "count",
-                        w,
-                        round(min(0.40, rep_step * 0.85), 2),
-                        min_step=rep_step,
-                        beat_active=True,
-                        force_en=use_en,
-                        grid_locked=True,
-                        grid_slot_sec=rep_step,
+            if is_sig:
+                for i, tone in enumerate(("accent1", "tick", "tick", "tick", "milestone"), 1):
+                    _append_signal(tone, f"🔔 앞 {i}회", step_sec=rep_step)
+            else:
+                for w in five_words:
+                    evs.append(
+                        _mk(
+                            "count",
+                            w,
+                            round(min(0.40, rep_step * 0.85), 2),
+                            min_step=rep_step,
+                            beat_active=True,
+                            force_en=use_en,
+                            grid_locked=True,
+                            grid_slot_sec=rep_step,
+                        )
                     )
-                )
-                t += rep_step
+                    t += rep_step
             evs.append(
                 _mk(
                     "pre_cue",
@@ -2808,38 +2977,71 @@ class JumpRopeEngine:
                 )
             )
             t += turn_slot
-            for w in five_words:
-                evs.append(
-                    _mk(
-                        "count",
-                        w,
-                        round(min(0.40, rep_step * 0.85), 2),
-                        min_step=rep_step,
-                        beat_active=True,
-                        force_en=use_en,
-                        grid_locked=True,
-                        grid_slot_sec=rep_step,
-                    )
-                )
-                t += rep_step
-
-        elif cadence in ("reps_50", "reps_100"):
-            cycles = 5 if cadence == "reps_50" else 10
-            slot_step = round(max(0.42, min(0.68, beat_sec)), 4)
-            kr_units = ["하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
-            kr_tens = ["열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔", "백"]
-            en_units = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
-            en_tens = ["Ten", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety", "One hundred"]
-            units = en_units if use_en else kr_units
-            tens = en_tens if use_en else kr_tens
-
-            for c_idx in range(cycles):
-                for u in units:
+            if is_sig:
+                for i, tone in enumerate(("accent1", "tick", "tick", "tick", "milestone"), 1):
+                    _append_signal(tone, f"🔔 뒤 {i}회", step_sec=rep_step)
+            else:
+                for w in five_words:
                     evs.append(
                         _mk(
                             "count",
-                            f"{u}!",
-                            round(min(0.38, slot_step * 0.84), 2),
+                            w,
+                            round(min(0.40, rep_step * 0.85), 2),
+                            min_step=rep_step,
+                            beat_active=True,
+                            force_en=use_en,
+                            grid_locked=True,
+                            grid_slot_sec=rep_step,
+                        )
+                    )
+                    t += rep_step
+
+        elif cadence in ("reps_50", "reps_100"):
+            cycles = 5 if cadence == "reps_50" else 10
+            is_sig = count_style in ("signal_beep", "signal_bar")
+            slot_step = round(max(0.33 if is_sig else 0.42, min(0.68, beat_sec)), 4)
+            if is_sig:
+                total_reps = cycles * 10
+                for i in range(1, total_reps + 1):
+                    m10 = i % 10
+                    if m10 == 0:
+                        _append_signal("milestone", f"🔔 {i}개!", step_sec=slot_step)
+                    elif m10 == 1:
+                        _append_signal("accent1", f"🔔 {i}", step_sec=slot_step)
+                    elif m10 == 5:
+                        _append_signal("accent5", f"🔔 {i}", step_sec=slot_step)
+                    elif count_style == "signal_beep":
+                        _append_signal("tick", f"· {i}", step_sec=slot_step)
+                    else:
+                        _append_hold_sec(slot_step)
+            else:
+                kr_units = ["하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
+                kr_tens = ["열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔", "백"]
+                en_units = ["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine"]
+                en_tens = ["Ten", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety", "One hundred"]
+                units = en_units if use_en else kr_units
+                tens = en_tens if use_en else kr_tens
+
+                for c_idx in range(cycles):
+                    for u in units:
+                        evs.append(
+                            _mk(
+                                "count",
+                                f"{u}!",
+                                round(min(0.38, slot_step * 0.84), 2),
+                                min_step=slot_step,
+                                beat_active=True,
+                                force_en=use_en,
+                                grid_locked=True,
+                                grid_slot_sec=slot_step,
+                            )
+                        )
+                        t += slot_step
+                    evs.append(
+                        _mk(
+                            "count",
+                            f"{tens[c_idx]}!",
+                            round(min(0.42, slot_step * 0.90), 2),
                             min_step=slot_step,
                             beat_active=True,
                             force_en=use_en,
@@ -2848,19 +3050,6 @@ class JumpRopeEngine:
                         )
                     )
                     t += slot_step
-                evs.append(
-                    _mk(
-                        "count",
-                        f"{tens[c_idx]}!",
-                        round(min(0.42, slot_step * 0.90), 2),
-                        min_step=slot_step,
-                        beat_active=True,
-                        force_en=use_en,
-                        grid_locked=True,
-                        grid_slot_sec=slot_step,
-                    )
-                )
-                t += slot_step
 
             evs.append(_mk("bell", "[급수 목표 달성]", 0.65, wait_after=0.15, track=1, sound_file="stage_bell.wav"))
             t += 0.80
@@ -2882,32 +3071,47 @@ class JumpRopeEngine:
 
         elif cadence in ("reps_10", "reps_20", "reps_30"):
             total_reps = 10 if cadence == "reps_10" else (20 if cadence == "reps_20" else 30)
-            rep_step = round(max(0.40, min(0.68, beat_sec)), 4)
-            kr_nums = [
-                "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉", "열",
-                "열하나", "열둘", "열셋", "열넷", "열다섯", "열여섯", "열일곱", "열여덟", "열아홉", "스물",
-                "스물하나", "스물둘", "스물셋", "스물넷", "스물다섯", "스물여섯", "스물일곱", "스물여덟", "스물아홉", "서른",
-            ]
-            en_nums = [
-                "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
-                "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty",
-                "21", "22", "23", "24", "25", "26", "27", "28", "29", "Thirty",
-            ]
-            words = (en_nums if use_en else kr_nums)[:total_reps]
-            for w in words:
-                evs.append(
-                    _mk(
-                        "count",
-                        f"{w}!",
-                        0.34,
-                        min_step=rep_step,
-                        beat_active=True,
-                        force_en=use_en,
-                        grid_locked=True,
-                        grid_slot_sec=rep_step,
+            is_sig = count_style in ("signal_beep", "signal_bar")
+            rep_step = round(max(0.33 if is_sig else 0.40, min(0.68, beat_sec)), 4)
+            if is_sig:
+                for i in range(1, total_reps + 1):
+                    m10 = i % 10
+                    if m10 == 0:
+                        _append_signal("milestone", f"🔔 {i}회!", step_sec=rep_step)
+                    elif m10 == 1:
+                        _append_signal("accent1", f"🔔 {i}", step_sec=rep_step)
+                    elif m10 == 5:
+                        _append_signal("accent5", f"🔔 {i}", step_sec=rep_step)
+                    elif count_style == "signal_beep":
+                        _append_signal("tick", f"· {i}", step_sec=rep_step)
+                    else:
+                        _append_hold_sec(rep_step)
+            else:
+                kr_nums = [
+                    "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉", "열",
+                    "열하나", "열둘", "열셋", "열넷", "열다섯", "열여섯", "열일곱", "열여덟", "열아홉", "스물",
+                    "스물하나", "스물둘", "스물셋", "스물넷", "스물다섯", "스물여섯", "스물일곱", "스물여덟", "스물아홉", "서른",
+                ]
+                en_nums = [
+                    "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+                    "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen", "Twenty",
+                    "21", "22", "23", "24", "25", "26", "27", "28", "29", "Thirty",
+                ]
+                words = (en_nums if use_en else kr_nums)[:total_reps]
+                for w in words:
+                    evs.append(
+                        _mk(
+                            "count",
+                            f"{w}!",
+                            0.34,
+                            min_step=rep_step,
+                            beat_active=True,
+                            force_en=use_en,
+                            grid_locked=True,
+                            grid_slot_sec=rep_step,
+                        )
                     )
-                )
-                t += rep_step
+                    t += rep_step
 
         elif cadence in ("speed_30s", "speed_60s"):
             total_s = 30.0 if cadence == "speed_30s" else 60.0
@@ -3088,7 +3292,7 @@ class JumpRopeEngine:
             wait_after = float(ev.get("wait_after_sec", 0.0) or 0.0)
             min_step = float(ev.get("min_step_sec", 0.0) or 0.0)
 
-            ev["time"] = round(curr_t, 2)
+            ev["time"] = round(curr_t, 3 if ev.get("grid_locked") else 2)
             realigned.append(ev)
 
             if ev_type == "voice":
@@ -3225,6 +3429,44 @@ class JumpRopeEngine:
         if gain_db != 0.0:
             seg = seg + gain_db
         return seg
+
+    @staticmethod
+    def ensure_beat_signal_wavs(cache_dir: str) -> Dict[str, str]:
+        """Generates & caches crisp studio signal-tone beat cue WAVs (44.1 kHz mono)."""
+        os.makedirs(cache_dir, exist_ok=True)
+        sr = 44100
+        specs = {
+            "accent1": (0.058, 1318.5, 2637.0, 0.22, 0.0025, 52.0, 0.004, 0.88),
+            "accent5": (0.048, 1046.5, 2093.0, 0.18, 0.0025, 62.0, 0.004, 0.72),
+            "tick": (0.036, 880.0, 1760.0, 0.12, 0.0020, 88.0, 0.003, 0.52),
+            "milestone": (0.095, 1568.0, 2349.3, 0.30, 0.0025, 32.0, 0.005, 0.90),
+        }
+        out: Dict[str, str] = {}
+        for tone, (dur_s, f1, f2, h2_amp, atk_s, decay, tail_s, peak) in specs.items():
+            wav_path = os.path.join(cache_dir, f"jr_sig_v1_{tone}.wav")
+            out[tone] = wav_path
+            if os.path.exists(wav_path) and os.path.getsize(wav_path) >= 100:
+                continue
+            n = int(round(sr * dur_s))
+            t = np.linspace(0.0, dur_s, n, endpoint=False)
+            sig = np.sin(2.0 * np.pi * f1 * t) + h2_amp * np.sin(2.0 * np.pi * f2 * t)
+            env = np.exp(-decay * t)
+            atk_n = max(1, int(round(sr * atk_s)))
+            if atk_n < n:
+                env[:atk_n] *= np.linspace(0.0, 1.0, atk_n, endpoint=False)
+            tail_n = max(1, int(round(sr * tail_s)))
+            if tail_n < n:
+                env[-tail_n:] *= np.linspace(1.0, 0.0, tail_n, endpoint=False)
+            wave = sig * env
+            max_abs = float(np.max(np.abs(wave))) if len(wave) else 0.0
+            if max_abs > 0.0:
+                wave = wave * (peak / max_abs)
+            pcm = (np.clip(wave, -1.0, 1.0) * 32767.0).astype(np.int16)
+            seg = AudioSegment(pcm.tobytes(), frame_rate=sr, sample_width=2, channels=1)
+            tmp_path = f"{wav_path}.{uuid.uuid4().hex[:6]}.tmp.wav"
+            seg.export(tmp_path, format="wav")
+            os.replace(tmp_path, wav_path)
+        return out
 
     @staticmethod
     def _probe_audio_duration_sec(file_path: str) -> float:

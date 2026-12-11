@@ -417,6 +417,21 @@ class JumpRopeSynthThread(QThread):
                             except Exception:
                                 pass
 
+            if any(ev.get("type") == "signal_beat" for ev in events):
+                sig_wavs = JumpRopeEngine.ensure_beat_signal_wavs(os.path.join("projects", "temp_tts"))
+                for ev in events:
+                    if ev.get("type") == "signal_beat":
+                        tone = ev.get("signal_tone", "tick")
+                        fp = sig_wavs.get(tone) or sig_wavs.get("tick", "")
+                        if fp and os.path.exists(fp):
+                            ev["sound_file"] = fp
+                            if fp not in dur_cache:
+                                try:
+                                    dur_cache[fp] = round(len(AudioSegment.from_file(fp)) / 1000.0, 3)
+                                except Exception:
+                                    dur_cache[fp] = 0.06
+                            ev["duration"] = dur_cache[fp]
+
             bgm_vol_pct = self.params.get("bgm_vol_pct", 60)
             voice_vol_pct = self.params.get("voice_vol_pct", 105)
             beat_vol_pct = self.params.get("beat_vol_pct", 55)
@@ -506,7 +521,7 @@ class JumpRopeSynthThread(QThread):
                         else sig_vol_db
                     )
                     seg_to_mix = clip_seg + target_db if target_db != 0 else clip_seg
-                    ins_ms = int(ev["time"] * 1000)
+                    ins_ms = int(round(ev["time"] * 1000))
                     if ins_ms + len(seg_to_mix) > len(master_canvas):
                         master_canvas = master_canvas + AudioSegment.silent(
                             duration=(ins_ms + len(seg_to_mix)) - len(master_canvas)
@@ -547,7 +562,7 @@ class JumpRopeSynthThread(QThread):
                     continue
                 if ev["type"] in ("bell", "beep", "whistle", "next_voice"):
                     t_idx = 1
-                elif ev["type"] in ("count", "pre_cue"):
+                elif ev["type"] in ("count", "pre_cue", "signal_beat"):
                     t_idx = 3
                 elif ev.get("is_recovery"):
                     t_idx = 4
@@ -690,7 +705,7 @@ class JumpRopeSynthThread(QThread):
                     t_db = voice_vol_db if ev["type"] in ("voice", "count", "pre_cue", "next_voice") else sig_vol_db
                     if t_db != 0:
                         seg = seg + t_db
-                    ins_ms = int(ev["time"] * 1000)
+                    ins_ms = int(round(ev["time"] * 1000))
                     if ins_ms + len(seg) > len(canvas):
                         canvas = canvas + AudioSegment.silent(duration=(ins_ms + len(seg)) - len(canvas))
                     canvas = canvas.overlay(seg, position=ins_ms)

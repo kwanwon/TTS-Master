@@ -359,6 +359,7 @@ class BgmEightBeatWorker(QThread):
             )
 
             count_events = [e for e in events if e.get("type") in ("count", "pre_cue") and (e.get("text") or "").strip()]
+            signal_events = [e for e in events if e.get("type") == "signal_beat"]
             unique_texts: list[tuple[str, float, bool]] = []
             seen: dict[tuple[str, float], int] = {}
             for ev in count_events:
@@ -426,7 +427,8 @@ class BgmEightBeatWorker(QThread):
                         pass
                     self.progress.emit(10 + int(65 * (i + 1) / total_u), f"구령 음성 준비 중... ({i + 1}/{total_u})")
 
-            asyncio.run(_synth_all())
+            if unique_texts:
+                asyncio.run(_synth_all())
 
             if count_events and not cache_paths:
                 raise RuntimeError(
@@ -449,6 +451,28 @@ class BgmEightBeatWorker(QThread):
                     "duration": dur_s,
                     "vol": 1.5,
                 })
+
+            if signal_events:
+                sig_wavs = JumpRopeEngine.ensure_beat_signal_wavs(os.path.join("projects", "temp_tts"))
+                sig_durs: dict[str, float] = {}
+                for t_key, w_path in sig_wavs.items():
+                    try:
+                        sig_durs[t_key] = round(len(AudioSegment.from_file(w_path)) / 1000.0, 3)
+                    except Exception:
+                        sig_durs[t_key] = 0.06
+                for ev in signal_events:
+                    tone = ev.get("signal_tone", "tick")
+                    w_path = sig_wavs.get(tone) or sig_wavs.get("tick", "")
+                    if not w_path or not os.path.exists(w_path):
+                        continue
+                    clips_out.append({
+                        "text": ev.get("text") or "🔔",
+                        "file": w_path,
+                        "time": round(self.bgm_clip_time + float(ev["time"]), 3),
+                        "track": 3,
+                        "duration": sig_durs.get(tone, 0.06),
+                        "vol": 0.0,
+                    })
 
             if self.add_beat_guide:
                 self.progress.emit(85, "4/4 리듬 비트 가이드 생성 중...")
