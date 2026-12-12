@@ -3,6 +3,7 @@ import math
 import queue
 import threading
 import wave
+from collections import OrderedDict
 import numpy as np
 from typing import Optional
 
@@ -13,7 +14,7 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QMimeData, QThread, QRectF, QPointF
 from PyQt6.QtGui import (
-    QColor, QPen, QBrush, QDrag, QPainter, QFont, QPolygonF
+    QColor, QPen, QBrush, QDrag, QPainter, QFont, QPolygonF, QPixmap
 )
 
 BASE_PPS = 100      # 기본 pixels per second
@@ -42,8 +43,10 @@ TOTAL_DURATION = DEFAULT_MIN_DURATION  # 하위 호환용 기본값
 
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".m4a", ".ogg", ".flac")
 
-# Global waveform peak cache keyed by (abs_path, mtime) -> list[float] in [0.0, 1.0]
-_WAVEFORM_CACHE: dict[tuple[str, float], list[float]] = {}
+# Bounded LRU waveform peak cache keyed by (abs_path, mtime) -> list[float] in [0.0, 1.0]
+_MAX_WAVEFORM_CACHE = 200
+_WAVEFORM_CACHE: OrderedDict[tuple[str, float], list[float]] = OrderedDict()
+_WAVEFORM_BY_PATH: dict[str, list[float]] = {}
 _WAVEFORM_LOCK = threading.Lock()
 
 
@@ -61,7 +64,17 @@ def get_cached_waveform(file_path: str) -> Optional[list[float]]:
         return None
     key = _waveform_cache_key(file_path)
     with _WAVEFORM_LOCK:
-        return _WAVEFORM_CACHE.get(key)
+        peaks = _WAVEFORM_CACHE.get(key)
+        if peaks is not None:
+            _WAVEFORM_CACHE.move_to_end(key)
+        return peaks
+
+
+def get_cached_waveform_fast(abs_path: str) -> Optional[list[float]]:
+    """Lock-free/syscall-free fast lookup for paintEvent (avoids disk stat() every frame)."""
+    if not abs_path:
+        return None
+    return _WAVEFORM_BY_PATH.get(abs_path)
 
 
 def _downsample_mono_peaks(samples: np.ndarray, sample_rate: int) -> list[float]:
@@ -136,6 +149,12 @@ def extract_waveform_peaks(file_path: str) -> Optional[list[float]]:
     if peaks:
         with _WAVEFORM_LOCK:
             _WAVEFORM_CACHE[key] = peaks
+            _WAVEFORM_CACHE.move_to_end(key)
+            _WAVEFORM_BY_PATH[key[0]] = peaks
+            while len(_WAVEFORM_CACHE) > _MAX_WAVEFORM_CACHE:
+                old_k, _ = _WAVEFORM_CACHE.popitem(last=False)
+                if not any(k[0] == old_k[0] for k in _WAVEFORM_CACHE):
+                    _WAVEFORM_BY_PATH.pop(old_k[0], None)
         return peaks
     return None
 
@@ -239,6 +258,9 @@ class AudioClipItem(QGraphicsRectItem):
         self._orig_source_start = 0.0
         self._drag_items: list[tuple["AudioClipItem", float, int]] = []
         self._locked_flag = bool(locked)
+        self._abs_path = os.path.abspath(file_path) if file_path else ""
+        self._wave_cache_key = None
+        self._wave_pixmap: Optional[QPixmap] = None
 
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setAcceptHoverEvents(True)
@@ -339,29 +361,53 @@ class AudioClipItem(QGraphicsRectItem):
         painter.setPen(Qt.PenStyle.NoPen)
         painter.drawRoundedRect(rect, 4.0, 4.0)
 
-        # 1. Waveform bars sliced strictly to [source_start_sec, source_start_sec + duration_sec]
-        peaks = get_cached_waveform(self.file_path)
+        # 1. Waveform bars sliced strictly to [source_start_sec, source_start_sec + duration_sec] (QPixmap-cached)
+        peaks = get_cached_waveform_fast(self._abs_path)
         if peaks and self.source_duration_sec > 0.05 and w >= 12:
-            n_peaks = len(peaks)
-            start_ratio = max(0.0, min(1.0, self.source_start_sec / self.source_duration_sec))
-            end_ratio = max(start_ratio, min(1.0, (self.source_start_sec + self.duration_sec) / self.source_duration_sec))
-            i0 = max(0, min(n_peaks - 1, int(start_ratio * n_peaks)))
-            i1 = max(i0 + 1, min(n_peaks, int(math.ceil(end_ratio * n_peaks))))
-            slice_len = i1 - i0
-            n_bars = max(4, min(int(w / 2.2), 360))
-            mid_y = h * 0.56
-            amp_h = max(4.0, (h - 14.0) * 0.44)
-            painter.setPen(QPen(QColor(255, 255, 255, 76), 1.2))
-            for b in range(n_bars):
-                b0 = i0 + int((b * slice_len) / n_bars)
-                b1 = i0 + int(((b + 1) * slice_len) / n_bars)
-                if b1 <= b0:
-                    b1 = min(i1, b0 + 1)
-                pk = max(peaks[b0:b1]) if b0 < len(peaks) else 0.0
-                if pk > 0.02:
-                    bx = 2.0 + (b + 0.5) * ((w - 4.0) / n_bars)
-                    bh = max(1.5, pk * amp_h)
-                    painter.drawLine(QPointF(bx, mid_y - bh), QPointF(bx, mid_y + bh))
+            try:
+                dpr = min(2.0, max(1.0, float(painter.device().devicePixelRatioF())))
+            except Exception:
+                dpr = 1.0
+            pw = max(12, int(round(w)))
+            ph = max(10, int(round(h)))
+            wave_key = (
+                pw,
+                ph,
+                round(self.source_start_sec, 3),
+                round(self.duration_sec, 3),
+                id(peaks),
+                round(dpr, 2),
+            )
+            if self._wave_cache_key != wave_key or self._wave_pixmap is None:
+                pix = QPixmap(int(round(pw * dpr)), int(round(ph * dpr)))
+                pix.setDevicePixelRatio(dpr)
+                pix.fill(Qt.GlobalColor.transparent)
+                wp = QPainter(pix)
+                wp.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+                n_peaks = len(peaks)
+                start_ratio = max(0.0, min(1.0, self.source_start_sec / self.source_duration_sec))
+                end_ratio = max(start_ratio, min(1.0, (self.source_start_sec + self.duration_sec) / self.source_duration_sec))
+                i0 = max(0, min(n_peaks - 1, int(start_ratio * n_peaks)))
+                i1 = max(i0 + 1, min(n_peaks, int(math.ceil(end_ratio * n_peaks))))
+                slice_len = i1 - i0
+                n_bars = max(4, min(int(w / 2.2), 360))
+                mid_y = h * 0.56
+                amp_h = max(4.0, (h - 14.0) * 0.44)
+                wp.setPen(QPen(QColor(255, 255, 255, 76), 1.2))
+                for b in range(n_bars):
+                    b0 = i0 + int((b * slice_len) / n_bars)
+                    b1 = i0 + int(((b + 1) * slice_len) / n_bars)
+                    if b1 <= b0:
+                        b1 = min(i1, b0 + 1)
+                    pk = max(peaks[b0:b1]) if b0 < len(peaks) else 0.0
+                    if pk > 0.02:
+                        bx = 2.0 + (b + 0.5) * ((w - 4.0) / n_bars)
+                        bh = max(1.5, pk * amp_h)
+                        wp.drawLine(QPointF(bx, mid_y - bh), QPointF(bx, mid_y + bh))
+                wp.end()
+                self._wave_cache_key = wave_key
+                self._wave_pixmap = pix
+            painter.drawPixmap(0, 0, self._wave_pixmap)
 
         # 2. Fade-in / Fade-out ramp shading
         if self.fade_in_sec > 0.01:
@@ -407,7 +453,7 @@ class AudioClipItem(QGraphicsRectItem):
         # 5. Crisp elided text labels (never overlap or leak outside rect)
         if w >= 20:
             top_font = QFont(painter.font())
-            top_font.setPointSize(8 if w >= 40 else 7)
+            top_font.setPointSize(9 if w >= 40 else 8)
             top_font.setBold(True)
             painter.setFont(top_font)
             painter.setPen(QColor("#ffffff"))
@@ -417,7 +463,7 @@ class AudioClipItem(QGraphicsRectItem):
 
             if w >= 52:
                 sub_font = QFont(painter.font())
-                sub_font.setPointSize(7)
+                sub_font.setPointSize(8)
                 sub_font.setBold(False)
                 painter.setFont(sub_font)
                 painter.setPen(QColor("#e2e8f0"))
@@ -740,9 +786,9 @@ class TrackHeaderPanel(QWidget):
             slider.setToolTip(f"🔊 {TRACK_NAMES[idx]} 트랙 볼륨 (0~100%)")
 
             val_lbl = QLabel("100%")
-            val_lbl.setFixedWidth(32)
+            val_lbl.setFixedWidth(34)
             val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            val_lbl.setStyleSheet("color: #cbd5e1; font-size: 10px; border: none;")
+            val_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; border: none;")
 
             slider.valueChanged.connect(lambda v, l=val_lbl: l.setText(f"{v}%"))
             slider.sliderReleased.connect(self.mixSettingsChanged.emit)

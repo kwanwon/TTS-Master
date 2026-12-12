@@ -9,6 +9,7 @@ Supports customized training for dojos:
 Allows full customization of cues, times, BGM playlist, and auto-ducking.
 """
 
+import hashlib
 import os
 import sys
 import re
@@ -572,7 +573,7 @@ class SparringWorker(QThread):
 
                     # v10 캐시 키 (조기 출발 방지 및 완벽한 한/영 분리 반영)
                     cue_type_tag = "g" if is_guidance else "c"
-                    safe_cue_name = f"sp_v10_{voice_id}_{en_voice}_{cue_type_tag}_{abs(hash(synth_text))}.wav"
+                    safe_cue_name = f"sp_v10_{voice_id}_{en_voice}_{cue_type_tag}_{hashlib.md5(synth_text.encode('utf-8')).hexdigest()[:12]}.wav"
                     cached_cue_path = os.path.join(sparring_cache_dir, safe_cue_name)
 
                     generated = False
@@ -924,7 +925,15 @@ class SparringDialog(QDialog):
         super().__init__(parent)
         self.tts_engine = tts_engine
         self.setWindowTitle("🥋 스파링 & 기능성 인터벌 마법사 (서킷·릴레이·반응·콤비·스파링 전 탭 AI 자동생성)")
-        self.resize(960, 880)
+        try:
+            screen = QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else None
+        except Exception:
+            avail = None
+        if avail is not None:
+            self.resize(min(960, max(720, avail.width() - 40)), min(880, max(540, avail.height() - 60)))
+        else:
+            self.resize(960, 880)
         self.bgm_playlist: List[str] = []
         self.generated_result = None
         self._ai_loaded_doc_text = initial_doc_text or ""
@@ -1105,10 +1114,16 @@ class SparringDialog(QDialog):
         h_theme_top.addWidget(self.btn_apply_theme_title)
         l_cm.addLayout(h_theme_top)
 
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        sp_indigo = "#a5b4fc" if is_dark else "#4338ca"
         self.lbl_circuit_theme_desc = QLabel(
             "🥋 [실전 대련과 낙법 협응]: 점프 발차기 후 신속한 전방낙법으로 연결하여 위기 대처 능력과 신체 협응력을 기르는 실전 훈련 루프"
         )
-        self.lbl_circuit_theme_desc.setStyleSheet("color: #4338ca; font-size: 11px; font-weight: bold; padding: 1px 4px;")
+        self.lbl_circuit_theme_desc.setStyleSheet(f"color: {sp_indigo}; font-size: 11px; font-weight: bold; padding: 1px 4px;")
         l_cm.addWidget(self.lbl_circuit_theme_desc)
 
         # 사전 설명 방송 (넓은 멀티라인)
@@ -1610,8 +1625,14 @@ class SparringDialog(QDialog):
         h_rtype_sel.addWidget(self._make_refine_btn("🔄 수정한 한글로 영어·설명 다시 생성"))
         l_rtype.addLayout(h_rtype_sel)
 
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        sp_muted = "#cbd5e1" if is_dark else "#475569"
         self.lbl_rnd_type_desc = QLabel()
-        self.lbl_rnd_type_desc.setStyleSheet("color: #475569; font-size: 11px; padding: 2px 0;")
+        self.lbl_rnd_type_desc.setStyleSheet(f"color: {sp_muted}; font-size: 11px; padding: 2px 0;")
         self.lbl_rnd_type_desc.setWordWrap(True)
         l_rtype.addWidget(self.lbl_rnd_type_desc)
 
@@ -1796,9 +1817,16 @@ class SparringDialog(QDialog):
 
         content_layout.addWidget(common_group)
 
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        sp_rose = "#f9a8d4" if is_dark else "#9d174d"
+
         # ── 개별 음량 및 오토덕킹 밸런스 커스텀 ──
         vol_group = QGroupBox("🎚️ 개별 음량(BGM / 비프음 / TTS 구령) 및 오토덕킹 커스텀")
-        vol_group.setStyleSheet("QGroupBox { font-weight: bold; color: #9d174d; }")
+        vol_group.setStyleSheet(f"QGroupBox {{ font-weight: bold; color: {sp_rose}; }}")
         vol_layout = QVBoxLayout(vol_group)
 
         # 1. BGM 볼륨
@@ -1868,7 +1896,7 @@ class SparringDialog(QDialog):
 
         # 상태 안내 및 진행바
         self.status_lbl = QLabel("원하는 훈련 탭을 선택하고 세부 값을 조정한 뒤 [생성하기]를 누르세요.")
-        self.status_lbl.setStyleSheet("color: #9d174d; font-weight: bold;")
+        self.status_lbl.setStyleSheet(f"color: {sp_rose}; font-weight: bold;")
         main_layout.addWidget(self.status_lbl)
 
         self.progress_bar = QProgressBar()
@@ -2193,6 +2221,7 @@ class SparringDialog(QDialog):
         )
         self._ai_circuit_worker.finished_ok.connect(self._on_ai_circuit_finished)
         self._ai_circuit_worker.failed.connect(self._on_ai_circuit_failed)
+        self._ai_circuit_worker.finished.connect(self._ai_circuit_worker.deleteLater)
         self._ai_circuit_worker.start()
 
     def _on_ai_refine_circuit(self):
@@ -2233,6 +2262,7 @@ class SparringDialog(QDialog):
         )
         self._ai_circuit_worker.finished_ok.connect(self._on_ai_circuit_finished)
         self._ai_circuit_worker.failed.connect(self._on_ai_circuit_failed)
+        self._ai_circuit_worker.finished.connect(self._ai_circuit_worker.deleteLater)
         self._ai_circuit_worker.start()
 
     def _on_ai_circuit_finished(self, res: dict):

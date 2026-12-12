@@ -46,20 +46,27 @@ class SerialAuthDialog(QDialog):
         layout.setSpacing(12)
         
         ui_font = "Apple SD Gothic Neo" if sys.platform == "darwin" else "Malgun Gothic"
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        title_color = "#f8fafc" if is_dark else "#2c3e50"
+        desc_color = "#cbd5e1" if is_dark else "#475569"
 
         # Title
         title_label = QLabel("AI 마스터 라이선스 인증")
         title_font = QFont(ui_font, 16, QFont.Weight.Bold)
         title_label.setFont(title_font)
         title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title_label.setStyleSheet("color: #2c3e50;")
+        title_label.setStyleSheet(f"color: {title_color};")
         layout.addWidget(title_label)
         
         # Subtitle
         desc_label = QLabel("프로그램 사용을 위해 발급받으신 시리얼 번호를 입력해주세요.")
         desc_label.setFont(QFont(ui_font, 11))
         desc_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        desc_label.setStyleSheet("color: #7f8c8d;")
+        desc_label.setStyleSheet(f"color: {desc_color};")
         layout.addWidget(desc_label)
         
         # Serial input field

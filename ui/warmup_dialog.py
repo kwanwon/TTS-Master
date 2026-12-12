@@ -900,6 +900,7 @@ class MovementEditDialog(QDialog):
         )
         self._worker.finished_ok.connect(self._on_ai_single_ok)
         self._worker.failed.connect(self._on_ai_single_fail)
+        self._worker.finished.connect(self._worker.deleteLater)
         self._worker.start()
 
     def _on_ai_single_ok(self, res: dict):
@@ -2409,6 +2410,7 @@ class WarmupDialog(QDialog):
         )
         self._ai_warmup_worker.finished_ok.connect(self._on_ai_warmup_finished)
         self._ai_warmup_worker.failed.connect(self._on_ai_warmup_failed)
+        self._ai_warmup_worker.finished.connect(self._ai_warmup_worker.deleteLater)
         self._ai_warmup_worker.start()
 
     def _on_ai_refine_warmup(self):
@@ -2433,6 +2435,7 @@ class WarmupDialog(QDialog):
         )
         self._ai_warmup_worker.finished_ok.connect(self._on_ai_warmup_finished)
         self._ai_warmup_worker.failed.connect(self._on_ai_warmup_failed)
+        self._ai_warmup_worker.finished.connect(self._ai_warmup_worker.deleteLater)
         self._ai_warmup_worker.start()
 
     def _on_ai_warmup_finished(self, res: dict):

@@ -3499,13 +3499,37 @@ class JumpRopeEngine:
         sr = 0
         try:
             import soundfile as sf
-            data, sr_read = sf.read(file_path, dtype="float32", always_2d=False)
-            max_samples = int(sr_read * 45.0)
-            data = data[:max_samples]
-            y = np.mean(data, axis=1) if data.ndim > 1 else data
-            sr = int(sr_read)
+            info = sf.info(file_path)
+            sr_read = int(info.samplerate or 0)
+            if sr_read > 0:
+                max_samples = max(1, int(sr_read * 45.0))
+                data, sr_actual = sf.read(
+                    file_path, frames=max_samples, dtype="float32", always_2d=False
+                )
+                y = np.mean(data, axis=1) if data.ndim > 1 else data
+                sr = int(sr_actual)
         except Exception:
             y = None
+
+        if y is None:
+            try:
+                import subprocess
+                ffmpeg_bin = getattr(AudioSegment, "converter", None) or "ffmpeg"
+                cmd = [
+                    ffmpeg_bin, "-v", "error", "-t", "45", "-i", file_path,
+                    "-ac", "1", "-ar", "11025", "-f", "s16le", "pipe:1",
+                ]
+                run_kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "timeout": 15}
+                if os.name == "nt":
+                    run_kw["creationflags"] = 0x08000000
+                res = subprocess.run(cmd, **run_kw)
+                if res.returncode == 0 and res.stdout:
+                    samples = np.frombuffer(res.stdout, dtype=np.int16)
+                    if samples.size > 0:
+                        y = samples.astype(np.float32) / 32768.0
+                        sr = 11025
+            except Exception:
+                y = None
 
         if y is None:
             try:

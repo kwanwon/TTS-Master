@@ -9,7 +9,7 @@ from PyQt6.QtWidgets import (
     QGroupBox, QFileDialog, QMessageBox, QTabWidget, QScrollArea,
     QProgressBar, QSlider, QInputDialog, QSizePolicy, QRadioButton, QLineEdit
 )
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon
 
 # 코어 모듈 임포트
@@ -20,7 +20,7 @@ from utils.project_manager import ProjectManager
 from utils.model_installer import ModelInstallerThread
 from utils.hangul_composer import compose_hangul_jamo, bind_hangul_composer
 import pygame
-from PyQt6.QtCore import QThread, pyqtSignal
+from PyQt6.QtCore import Qt as _QtUnused  # keep compatibility
 
 
 class AIScriptWorker(QThread):
@@ -115,7 +115,20 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("TTS 컨트롤 및 AI 마스터 운동 스케줄러 (Qwen3-TTS 탑재)")
-        self.resize(1100, 850)
+        try:
+            screen = QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else None
+        except Exception:
+            avail = None
+        if avail is not None:
+            self.resize(min(1100, max(820, avail.width() - 32)), min(850, max(580, avail.height() - 48)))
+        else:
+            self.resize(1100, 850)
+
+        self._autosave_timer = QTimer(self)
+        self._autosave_timer.setSingleShot(True)
+        self._autosave_timer.setInterval(600)
+        self._autosave_timer.timeout.connect(self.auto_save_state)
         
         # 앱 창 아이콘 설정
         for icon_path in [
@@ -199,6 +212,9 @@ class MainWindow(QMainWindow):
         # 엔진 변경 처리 수동 호출 시 저장된 화자 복원 보호
         self.on_engine_changed(self.engine_combo.currentText(), restore_voice=saved_voice, is_startup=True)
             
+    def schedule_auto_save(self):
+        self._autosave_timer.start()
+
     def auto_save_state(self):
         state_dict = {
             "local_input_text": self.local_input_text.toPlainText(),
@@ -385,7 +401,7 @@ class MainWindow(QMainWindow):
         # 기본 표준 속도(1.0x) 즉시 초기화 버튼
         self.btn_reset_speed = QPushButton("⏮️ 1.0x (표준)")
         self.btn_reset_speed.setToolTip("기본 배속인 1.0x (표준 속도)로 즉시 재설정합니다.")
-        self.btn_reset_speed.setStyleSheet("padding: 3px 8px; font-weight: bold; background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 4px;")
+        self.btn_reset_speed.setStyleSheet("padding: 3px 8px; font-weight: bold; background-color: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 4px;")
         self.btn_reset_speed.clicked.connect(lambda: self.set_speed_preset(10))
         h_speed.addWidget(self.btn_reset_speed)
 
@@ -435,7 +451,7 @@ class MainWindow(QMainWindow):
                 super().__init__(parent)
                 self.layout_ref = layout_ref
                 self.is_api = is_api
-                from PyQt6.QtCore import Qt
+                from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
                 self.setAttribute(Qt.WidgetAttribute.WA_InputMethodEnabled, True)
                 self.textChanged.connect(self._on_text_changed)
 
@@ -482,7 +498,7 @@ class MainWindow(QMainWindow):
                     self.setTextCursor(cursor)
 
             def keyPressEvent(self, event):
-                from PyQt6.QtCore import Qt
+                from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
                 if event.key() == Qt.Key.Key_Return and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier):
                     # Enter 즉시 송출 시에도 최종 조합 정규화 후 실행
                     text = self.toPlainText()
@@ -988,15 +1004,15 @@ class MainWindow(QMainWindow):
         self.local_save_btn.clicked.connect(self.on_save_audio)
         self.api_stream_btn.clicked.connect(self.api_stream_audio_logic)
         
-        self.local_input_text.textChanged.connect(self.auto_save_state)
-        self.api_input_text.textChanged.connect(self.auto_save_state)
+        self.local_input_text.textChanged.connect(self.schedule_auto_save)
+        self.api_input_text.textChanged.connect(self.schedule_auto_save)
         
-        self.engine_combo.currentTextChanged.connect(lambda _: self.auto_save_state())
+        self.engine_combo.currentTextChanged.connect(lambda _: self.schedule_auto_save())
         self.voice_combo.currentTextChanged.connect(self.update_voice_desc)
         self.voice_combo.currentTextChanged.connect(self._sync_api_voice_from_main)
         self.api_voice_combo.currentIndexChanged.connect(self._sync_main_voice_from_api)
-        self.voice_combo.currentTextChanged.connect(lambda _: self.auto_save_state())
-        self.speed_slider.valueChanged.connect(lambda _: self.auto_save_state())
+        self.voice_combo.currentTextChanged.connect(lambda _: self.schedule_auto_save())
+        self.speed_slider.valueChanged.connect(lambda _: self.schedule_auto_save())
 
     # --- 램 메모리 확인 (크로스 플랫폼) ---
     def check_system_ram(self):
@@ -1203,6 +1219,7 @@ class MainWindow(QMainWindow):
         
         self.stream_thread = GenerateAudioThread(self.tts_engine, text, speed_val)
         self.stream_thread.finished_signal.connect(self._on_local_stream_finished)
+        self.stream_thread.finished.connect(self.stream_thread.deleteLater)
         self.stream_thread.start()
 
     def _on_local_stream_finished(self, file_path):
@@ -1287,6 +1304,7 @@ class MainWindow(QMainWindow):
             
             self.stream_thread = GenerateAudioThread(self.tts_engine, text, speed_val)
             self.stream_thread.finished_signal.connect(self._on_api_stream_finished)
+            self.stream_thread.finished.connect(self.stream_thread.deleteLater)
             self.stream_thread.start()
         except Exception as e:
             import traceback
@@ -1624,6 +1642,7 @@ class MainWindow(QMainWindow):
         self._ai_script_worker = AIScriptWorker(prompt=user_prompt, doc_text=doc_text, parent=self)
         self._ai_script_worker.finished_ok.connect(self._on_ai_script_finished)
         self._ai_script_worker.failed.connect(self._on_ai_script_failed)
+        self._ai_script_worker.finished.connect(self._ai_script_worker.deleteLater)
         self._ai_script_worker.start()
 
     def _on_ai_refine_script(self):
@@ -1656,6 +1675,7 @@ class MainWindow(QMainWindow):
         )
         self._ai_script_worker.finished_ok.connect(self._on_ai_script_finished)
         self._ai_script_worker.failed.connect(self._on_ai_script_failed)
+        self._ai_script_worker.finished.connect(self._ai_script_worker.deleteLater)
         self._ai_script_worker.start()
 
     def _on_ai_script_finished(self, script_text: str):
@@ -1702,6 +1722,8 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         """윈도우/맥 닫기(X) 시 상태 저장, 락 정리 및 pygame 오디오 엔진 완전 정리"""
         try:
+            if hasattr(self, "_autosave_timer") and self._autosave_timer.isActive():
+                self._autosave_timer.stop()
             self.auto_save_state()
         except Exception:
             pass

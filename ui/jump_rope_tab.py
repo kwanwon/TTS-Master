@@ -986,6 +986,7 @@ class JumpRopeMoveEditDialog(QDialog):
         )
         self._tr_worker.finished_ok.connect(self._on_ai_fit_ok)
         self._tr_worker.failed.connect(self._on_ai_fit_fail)
+        self._tr_worker.finished.connect(self._tr_worker.deleteLater)
         self._tr_worker.start()
 
     def _on_ai_fit_ok(self, res: dict):
@@ -1043,6 +1044,11 @@ class JumpRopeTab(QWidget):
         self._preview_thread: Optional[JumpRopeSynthThread] = None
         self._ai_worker: Optional[JumpRopeCurriculumAIWorker] = None
         self._bpm_worker: Optional[BGMDetectBPMThread] = None
+
+        self._summary_timer = QTimer(self)
+        self._summary_timer.setSingleShot(True)
+        self._summary_timer.setInterval(150)
+        self._summary_timer.timeout.connect(self._update_summary_label)
 
         self.setAcceptDrops(True)
         self.init_ui()
@@ -1885,7 +1891,11 @@ class JumpRopeTab(QWidget):
         self.lbl_tempo.setText(f"{val} BPM ({desc})")
         self.lbl_bpm_now.setText(f"{val} BPM ({desc})")
         self._sync_quick_bpm_buttons(val)
-        self._update_summary_label()
+        if not self._updating_ui and self.slider_tempo.isSliderDown():
+            self._summary_timer.start()
+        else:
+            self._summary_timer.stop()
+            self._update_summary_label()
         if not self._updating_ui and not self.slider_tempo.isSliderDown():
             self._autosave_state()
 
@@ -1893,7 +1903,12 @@ class JumpRopeTab(QWidget):
         self.lbl_bgm_vol.setText(f"{self.slider_bgm.value()}%")
         self.lbl_voice_vol.setText(f"{self.slider_voice.value()}%")
         self.lbl_beat_vol.setText(f"{self.slider_beat.value()}%")
-        if not self._updating_ui:
+        if (
+            not self._updating_ui
+            and not self.slider_bgm.isSliderDown()
+            and not self.slider_voice.isSliderDown()
+            and not self.slider_beat.isSliderDown()
+        ):
             self._autosave_state()
 
     def _on_toggle_detail(self, checked: bool):
@@ -2006,6 +2021,7 @@ class JumpRopeTab(QWidget):
         )
         self._ai_worker.finished_ok.connect(self._on_curriculum_parsed_ok)
         self._ai_worker.failed.connect(self._on_curriculum_parsed_fail)
+        self._ai_worker.finished.connect(self._ai_worker.deleteLater)
         self._ai_worker.start()
 
     def _set_ai_busy(self, busy: bool):
@@ -2077,6 +2093,7 @@ class JumpRopeTab(QWidget):
 
     def refresh_table_display(self):
         self._updating_ui = True
+        self.table_moves.setUpdatesEnabled(False)
         try:
             self.table_moves.blockSignals(True)
             self.table_moves.setRowCount(0)
@@ -2147,6 +2164,7 @@ class JumpRopeTab(QWidget):
 
             self.table_moves.blockSignals(False)
         finally:
+            self.table_moves.setUpdatesEnabled(True)
             self._updating_ui = False
         self._update_summary_label()
 
@@ -2391,6 +2409,7 @@ class JumpRopeTab(QWidget):
         if added_first:
             self._bpm_worker = BGMDetectBPMThread(added_first, parent=self)
             self._bpm_worker.detected.connect(self._on_bgm_bpm_detected)
+            self._bpm_worker.finished.connect(self._bpm_worker.deleteLater)
             self._bpm_worker.start()
 
     def _on_bgm_bpm_detected(self, info: dict):

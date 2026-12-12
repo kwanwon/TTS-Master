@@ -455,7 +455,7 @@ class AudioPlaylistWidget(QListWidget):
             if dropped_paths:
                 drop_row = max(0, min(drop_row, self.count()))
                 for i, p in enumerate(dropped_paths):
-                    self.insert_audio_file(drop_row + i, p, 0.0)
+                    self.insert_audio_file(drop_row + i, p, 0.0, emit_signal=False)
                 self.total_time_changed.emit()
 
             event.acceptProposedAction()
@@ -479,13 +479,14 @@ class AudioPlaylistWidget(QListWidget):
         item.setData(Qt.ItemDataRole.UserRole, {'path': path, 'delay': float(delay)})
         return item
 
-    def add_audio_file(self, path, delay=0.0):
-        self.insert_audio_file(self.count(), path, delay)
+    def add_audio_file(self, path, delay=0.0, emit_signal=True):
+        self.insert_audio_file(self.count(), path, delay, emit_signal=emit_signal)
 
-    def insert_audio_file(self, row, path, delay=0.0):
+    def insert_audio_file(self, row, path, delay=0.0, emit_signal=True):
         item = self._build_playlist_item(path, delay)
         self.insertItem(row, item)
-        self.total_time_changed.emit()
+        if emit_signal:
+            self.total_time_changed.emit()
 
     def edit_delay(self, item):
         data = item.data(Qt.ItemDataRole.UserRole)
@@ -547,6 +548,8 @@ class AudioPlaylistWidget(QListWidget):
             added_items.append(item)
 
         self.undo_stack.append(('paste', added_items))
+        if len(self.undo_stack) > 50:
+            self.undo_stack.pop(0)
         self.total_time_changed.emit()
 
     def remove_items(self):
@@ -560,6 +563,8 @@ class AudioPlaylistWidget(QListWidget):
             # Store ascending rows so undo re-inserts at exact original positions
             removed.reverse()
             self.undo_stack.append(('remove', removed))
+            if len(self.undo_stack) > 50:
+                self.undo_stack.pop(0)
             self.total_time_changed.emit()
 
     def remove_missing_items(self) -> int:
@@ -575,6 +580,8 @@ class AudioPlaylistWidget(QListWidget):
         if removed:
             removed.reverse()
             self.undo_stack.append(('remove', removed))
+            if len(self.undo_stack) > 50:
+                self.undo_stack.pop(0)
             self.total_time_changed.emit()
         return len(removed)
 
@@ -763,18 +770,17 @@ class SchedulerTab(QWidget):
         self._autosave_timer.setInterval(300)
         self._autosave_timer.timeout.connect(self.save_state)
 
-        # Scheduling timer (500ms polling + minute-level window to avoid missing :00s)
+        # Scheduling timer (1000ms polling + minute-level window to avoid missing :00s)
         self.schedule_timer = QTimer(self)
         self.schedule_timer.timeout.connect(self.check_schedule)
-        self.schedule_timer.start(500)
+        self.schedule_timer.start(1000)
 
-        # 재생 실시간 이퀄라이저 애니메이션 타이머 (0.25초 주기)
+        # 재생 실시간 이퀄라이저 애니메이션 타이머 (재생 중일 때만 0.25초 주기 구동)
         self.anim_timer = QTimer(self)
         self.anim_timer.setInterval(250)
         self.anim_timer.timeout.connect(self._on_anim_tick)
         self.anim_frame = 0
         self.active_playing = {}  # session -> (item_index, base_text)
-        self.anim_timer.start()
 
         # Web Portal Cloud Sync state
         self._sync_worker = None
@@ -1043,8 +1049,11 @@ class SchedulerTab(QWidget):
 
     def on_add_files(self, session):
         files, _ = QFileDialog.getOpenFileNames(self, "음원 파일 다중 선택", "", "Audio Files (*.mp3 *.wav *.ogg *.m4a)")
+        if not files:
+            return
         for file in files:
-            self.playlists[session].add_audio_file(file, 0.0)
+            self.playlists[session].add_audio_file(file, 0.0, emit_signal=False)
+        self.playlists[session].total_time_changed.emit()
 
     def update_volume(self, channel_id, val):
         ensure_scheduler_mixer()
@@ -1057,14 +1066,40 @@ class SchedulerTab(QWidget):
             cache_key = (path, st.st_mtime_ns, st.st_size)
             if cache_key in self._duration_cache:
                 return self._duration_cache[cache_key]
-            try:
-                ensure_scheduler_mixer()
-                sound = pygame.mixer.Sound(path)
-                dur = float(sound.get_length())
-            except Exception:
-                from pydub import AudioSegment
-                seg = AudioSegment.from_file(path)
-                dur = len(seg) / 1000.0
+            dur = 0.0
+            if path.lower().endswith(".wav"):
+                try:
+                    import wave
+                    with wave.open(path, "rb") as wf:
+                        sr = wf.getframerate()
+                        if sr > 0:
+                            dur = float(wf.getnframes()) / float(sr)
+                except Exception:
+                    dur = 0.0
+            if dur <= 0.0:
+                try:
+                    import soundfile as sf
+                    info = sf.info(path)
+                    if info.samplerate > 0:
+                        dur = float(info.frames) / float(info.samplerate)
+                except Exception:
+                    dur = 0.0
+            if dur <= 0.0:
+                try:
+                    from pydub.utils import mediainfo
+                    info = mediainfo(path)
+                    dur = float(info.get("duration") or 0.0) if isinstance(info, dict) else 0.0
+                except Exception:
+                    dur = 0.0
+            if dur <= 0.0:
+                try:
+                    ensure_scheduler_mixer()
+                    sound = pygame.mixer.Sound(path)
+                    dur = float(sound.get_length())
+                except Exception:
+                    from pydub import AudioSegment
+                    seg = AudioSegment.from_file(path)
+                    dur = len(seg) / 1000.0
             self._duration_cache[cache_key] = dur
             return dur
         except Exception:
@@ -1214,6 +1249,7 @@ class SchedulerTab(QWidget):
         thread.item_skipped.connect(lambda rid, idx, reason, s=session: self._on_item_skipped(s, rid, idx, reason))
         thread.playback_error.connect(lambda rid, err_msg, s=session: self._on_playback_error(s, rid, err_msg))
         thread.playback_finished.connect(lambda rid, s=session: self._on_playback_finished(s, rid))
+        thread.finished.connect(thread.deleteLater)
 
         self.play_threads[session] = thread
         thread.start()
@@ -1300,6 +1336,8 @@ class SchedulerTab(QWidget):
             base_txt = re.sub(r'\s*\[(?:🔊 재생중|일시정지됨)\]$', '', base_txt)
 
             self.active_playing[session] = (idx, base_txt)
+            if not self.anim_timer.isActive():
+                self.anim_timer.start()
             is_paused = (
                 session in self.play_threads
                 and self.play_threads[session].isRunning()
@@ -1326,6 +1364,8 @@ class SchedulerTab(QWidget):
                 old_item.setText(old_base_txt)
                 old_item.setBackground(QBrush())
                 old_item.setForeground(QBrush())
+        if not self.active_playing and self.anim_timer.isActive():
+            self.anim_timer.stop()
 
         for i in range(playlist.count()):
             item = playlist.item(i)
@@ -1341,6 +1381,7 @@ class SchedulerTab(QWidget):
     def _on_anim_tick(self):
         """재생 중인 곡 실시간 이퀄라이저 애니메이션 프레임 업데이트"""
         if not self.active_playing:
+            self.anim_timer.stop()
             return
 
         self.anim_frame = (self.anim_frame + 1) % 4
@@ -1623,6 +1664,7 @@ class SchedulerTab(QWidget):
             return
         worker = _PortalPollWorker(parent=self)
         worker.checked.connect(self._on_portal_poll_result)
+        worker.finished.connect(worker.deleteLater)
         self._poll_worker = worker
         worker.start()
 
@@ -1649,6 +1691,7 @@ class SchedulerTab(QWidget):
         worker.progress.connect(lambda m: self.lbl_portal_sync_status.setText(m))
         worker.completed.connect(lambda m, res: self._on_portal_sync_done(m, res, auto_triggered))
         worker.failed.connect(lambda err: self._on_portal_sync_failed(err, auto_triggered))
+        worker.finished.connect(worker.deleteLater)
         self._sync_worker = worker
         worker.start()
 

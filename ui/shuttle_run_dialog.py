@@ -4,6 +4,7 @@ Interactive dialog for martial arts gyms / sports clubs to configure distance, a
 stages, BGM, signal sound, auto-ducking, and stage transition voice cues.
 """
 
+import hashlib
 import os
 import io
 import sys
@@ -467,7 +468,7 @@ class ShuttleRunWorker(QThread):
                     tts_text = tts_cue_text_map[st]
                     self.progress.emit(pct, f"{st}단계 음성 구령 생성 중 ({text})...")
 
-                    safe_cue_name = f"v3_{cue_voice}_{cue_style}_{st}_{abs(hash(tts_text))}.wav"
+                    safe_cue_name = f"v3_{cue_voice}_{cue_style}_{st}_{hashlib.md5(tts_text.encode('utf-8')).hexdigest()[:12]}.wav"
                     cached_cue_path = os.path.join(cue_cache_dir, safe_cue_name)
                     v_path = os.path.join("projects", "temp_tts", f"shuttle_stage_{st}_{uuid.uuid4().hex[:6]}.wav")
 
@@ -558,7 +559,7 @@ class ShuttleRunWorker(QThread):
                     outro_text = f"목표 {sino_stages}단계 완주! 모든 셔틀런 측정이 종료되었습니다. 모두 수고하셨습니다! 물 한잔 마시고 호흡을 가다듬으세요."
                     outro_voice = voice_id
 
-                safe_outro_name = f"outro_{outro_voice}_{abs(hash(outro_text))}.wav"
+                safe_outro_name = f"outro_{outro_voice}_{hashlib.md5(outro_text.encode('utf-8')).hexdigest()[:12]}.wav"
                 cached_outro_path = os.path.join(cue_cache_dir, safe_outro_name)
                 outro_v_path = os.path.join("projects", "temp_tts", f"shuttle_outro_{uuid.uuid4().hex[:6]}.wav")
 
@@ -1017,7 +1018,15 @@ class ShuttleRunDialog(QDialog):
         super().__init__(parent)
         self.tts_engine = tts_engine
         self.setWindowTitle("🏃‍♂️ 실내 셔틀런 음원 자동 생성 마법사 (Shuttle Run Generator)")
-        self.resize(680, 700)
+        try:
+            screen = QApplication.primaryScreen()
+            avail = screen.availableGeometry() if screen else None
+        except Exception:
+            avail = None
+        if avail is not None:
+            self.resize(min(680, max(560, avail.width() - 40)), min(700, max(520, avail.height() - 60)))
+        else:
+            self.resize(680, 700)
         self.bgm_playlist: List[str] = []
         self.generated_result = None
 
@@ -1153,9 +1162,17 @@ class ShuttleRunDialog(QDialog):
         sig_group.setLayout(sig_layout)
         content_layout.addWidget(sig_group)
 
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        accent_hdr_color = "#93c5fd" if is_dark else "#1e3a8a"
+        info_txt_color = "#7dd3fc" if is_dark else "#0369a1"
+
         # 6. 개별 음량(BGM / 비프음 / TTS) 및 오토덕킹 밸런스 커스텀
         vol_group = QGroupBox("6. 🎚️ 개별 음량(BGM / 비프음 / TTS) 및 스마트 오토덕킹 커스텀")
-        vol_group.setStyleSheet("QGroupBox { font-weight: bold; color: #1e3a8a; }")
+        vol_group.setStyleSheet(f"QGroupBox {{ font-weight: bold; color: {accent_hdr_color}; }}")
         vol_layout = QVBoxLayout()
 
         # 볼륨 슬라이더 1: 배경음악(BGM)
@@ -1241,7 +1258,7 @@ class ShuttleRunDialog(QDialog):
         # 사전 안내 방송 체크박스 및 문구 선택
         self.cb_intro_guide = QCheckBox("🏃‍♂️ 심폐지구력 셔틀런 사전 안내 방송 포함 (달리기 방법 및 요령 설명 후 시작)")
         self.cb_intro_guide.setChecked(True)
-        self.cb_intro_guide.setStyleSheet("font-weight: bold; color: #1e3a8a;")
+        self.cb_intro_guide.setStyleSheet(f"font-weight: bold; color: {accent_hdr_color};")
         opt_layout.addWidget(self.cb_intro_guide)
 
         h_intro = QHBoxLayout()
@@ -1262,7 +1279,7 @@ class ShuttleRunDialog(QDialog):
         h_cd = QHBoxLayout()
         self.cb_countdown = QCheckBox("시작 전 카운트다운:")
         self.cb_countdown.setChecked(True)
-        self.cb_countdown.setStyleSheet("font-weight: bold; color: #1e3a8a;")
+        self.cb_countdown.setStyleSheet(f"font-weight: bold; color: {accent_hdr_color};")
 
         self.combo_countdown_style = NoScrollComboBox()
         self.combo_countdown_style.addItem("🇺🇸 영어 카운트다운 ('Three, Two, One' - 본토 원어민 발음)", "en_321")
@@ -1324,13 +1341,13 @@ class ShuttleRunDialog(QDialog):
         self.cb_intro_guide.toggled.connect(self.update_countdown_banner)
 
         lbl_voice_info = QLabel("💡 5m 단거리는 '1단!', '2단!' 또는 '1!', '2!'로 설정하시면 빠른 배속(+35%)으로 신호음 간격에 완벽히 들어맞습니다.")
-        lbl_voice_info.setStyleSheet("color: #0369a1; font-size: 11px; padding-left: 20px; font-weight: 500;")
+        lbl_voice_info.setStyleSheet(f"color: {info_txt_color}; font-size: 11px; padding-left: 20px; font-weight: 500;")
         opt_layout.addWidget(lbl_voice_info)
 
         # 누적 왕복 횟수 숫자 카운트 (측정용)
         self.cb_lap_count = QCheckBox("🔢 누적 왕복 횟수 숫자 카운트 (측정용 · 단계 무관 1, 2, 3... 계속 증가)")
         self.cb_lap_count.setChecked(True)
-        self.cb_lap_count.setStyleSheet("font-weight: bold; color: #1e3a8a;")
+        self.cb_lap_count.setStyleSheet(f"font-weight: bold; color: {accent_hdr_color};")
         opt_layout.addWidget(self.cb_lap_count)
 
         h_lap_count = QHBoxLayout()

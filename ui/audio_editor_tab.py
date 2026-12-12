@@ -704,6 +704,15 @@ class AudioEditorTab(QWidget):
         self.auto_mix_timer.setSingleShot(True)
         self.auto_mix_timer.timeout.connect(self.request_background_mix)
 
+        self._zoom_debounce_timer = QTimer(self)
+        self._zoom_debounce_timer.setSingleShot(True)
+        self._zoom_debounce_timer.setInterval(35)
+        self._zoom_debounce_timer.timeout.connect(
+            lambda: self.timeline_view._apply_zoom(self._pending_zoom_val)
+        )
+        self._pending_zoom_val = 100
+        self._last_engine_busy = None
+
         os.makedirs("effects", exist_ok=True)
         os.makedirs(os.path.join("projects", "temp_tts"), exist_ok=True)
 
@@ -1357,7 +1366,12 @@ class AudioEditorTab(QWidget):
         self.zoom_slider.blockSignals(False)
 
     def on_zoom_changed(self, val):
-        self.timeline_view._apply_zoom(val)
+        self._pending_zoom_val = int(val)
+        if self.zoom_slider.isSliderDown():
+            self._zoom_debounce_timer.start()
+        else:
+            self._zoom_debounce_timer.stop()
+            self.timeline_view._apply_zoom(self._pending_zoom_val)
 
     def _refresh_inspector(self):
         sel = self.timeline_view.selected_clips()
@@ -1565,8 +1579,8 @@ class AudioEditorTab(QWidget):
                         os.remove(old_path)
                     except Exception:
                         pass
-                audio = AudioSegment.from_file(self.auto_mix_path)
-                self.bgm_length = len(audio) / 1000.0
+                audio_dur = self._probe_audio_duration(self.auto_mix_path)
+                self.bgm_length = audio_dur if audio_dur > 0 else self.bgm_length
                 if self.bgm_length > 0:
                     self.current_time = max(0.0, min(self.current_time, self.bgm_length))
                 self.bgm_lbl.setText("✅ 실시간 재생 준비 완료")
@@ -1597,13 +1611,34 @@ class AudioEditorTab(QWidget):
             self.on_external_file_dropped(path, 0.0, 0)
 
     def _probe_audio_duration(self, file_path: str) -> float:
+        if not file_path or not os.path.exists(file_path):
+            return 0.0
+        if file_path.lower().endswith(".wav"):
+            try:
+                import wave
+                with wave.open(file_path, "rb") as wf:
+                    sr = wf.getframerate()
+                    if sr > 0:
+                        return float(wf.getnframes()) / float(sr)
+            except Exception:
+                pass
         try:
-            from pydub import AudioSegment
-            return len(AudioSegment.from_file(file_path)) / 1000.0
-        except Exception:
             import soundfile as sf
             info = sf.info(file_path)
-            return float(info.frames) / float(max(info.samplerate, 1))
+            if info.samplerate > 0:
+                return float(info.frames) / float(info.samplerate)
+        except Exception:
+            pass
+        try:
+            from pydub.utils import mediainfo
+            info = mediainfo(file_path)
+            dur = float(info.get("duration") or 0.0) if isinstance(info, dict) else 0.0
+            if dur > 0:
+                return dur
+        except Exception:
+            pass
+        from pydub import AudioSegment
+        return len(AudioSegment.from_file(file_path)) / 1000.0
 
     def on_external_file_dropped(self, file_path: str, time_sec: float, track_idx: int):
         try:
@@ -1852,7 +1887,11 @@ class AudioEditorTab(QWidget):
         if not self.main_window:
             return
         engine = self.main_window.tts_engine
-        if engine.is_busy:
+        is_busy = bool(engine.is_busy)
+        if self._last_engine_busy == is_busy:
+            return
+        self._last_engine_busy = is_busy
+        if is_busy:
             self.engine_status_lbl.setText("🔴 1번 탭 엔진 사용 중 (위 목소리 선택 시 즉시 생성 가능)")
             self.engine_status_lbl.setStyleSheet("color: #e74c3c; font-size: 11px; font-weight: bold;")
         else:
@@ -2367,9 +2406,8 @@ class AudioEditorTab(QWidget):
                 self.play_start_time = time.time()
                 self.play_start_offset = 0.0
 
-                from pydub import AudioSegment
-                audio = AudioSegment.from_file(msg)
-                self.bgm_length = len(audio) / 1000.0
+                probed_len = self._probe_audio_duration(msg)
+                self.bgm_length = probed_len if probed_len > 0 else self.bgm_length
                 self.timeline_view.set_playhead_time(0.0)
                 self.timer.start(100)
                 self.bgm_lbl.setText("🎧 [타임라인 전체 미리듣기 재생 중]")

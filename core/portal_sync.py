@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import re
+import threading
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 from urllib.parse import urlparse
@@ -96,15 +97,20 @@ def _is_ip_url(url: str) -> bool:
         return False
 
 
+_SESSION_LOCAL = threading.local()
+
+
 def _http_request(method: str, url: str, **kwargs) -> requests.Response:
-    """Executes HTTP request, bypassing proxy env vars for direct-IP portal URLs."""
-    sess = requests.Session()
-    try:
-        if _is_ip_url(url):
+    """Executes HTTP request using thread-local Keep-Alive session, bypassing proxy env vars for direct-IP portal URLs."""
+    direct_ip = _is_ip_url(url)
+    attr = "direct_session" if direct_ip else "proxy_session"
+    sess = getattr(_SESSION_LOCAL, attr, None)
+    if sess is None:
+        sess = requests.Session()
+        if direct_ip:
             sess.trust_env = False
-        return sess.request(method, url, **kwargs)
-    finally:
-        sess.close()
+        setattr(_SESSION_LOCAL, attr, sess)
+    return sess.request(method, url, **kwargs)
 
 
 def push_settings_only(
@@ -296,11 +302,30 @@ def pull_from_portal(
                         f"{base_url}/api/library/{fid}/download",
                         headers=headers,
                         timeout=90,
+                        stream=True,
                     )
-                    if dl.ok and len(dl.content) > 0:
-                        target_fp.write_bytes(dl.content)
-                        resolved_path = str(target_fp)
-                        downloaded_files += 1
+                    if dl.ok:
+                        tmp_part = target_fp.with_suffix(target_fp.suffix + ".part")
+                        wrote = 0
+                        try:
+                            with open(tmp_part, "wb") as wf:
+                                for chunk in dl.iter_content(chunk_size=65536):
+                                    if chunk:
+                                        wf.write(chunk)
+                                        wrote += len(chunk)
+                            if wrote > 0:
+                                os.replace(tmp_part, target_fp)
+                                resolved_path = str(target_fp)
+                                downloaded_files += 1
+                            else:
+                                tmp_part.unlink(missing_ok=True)
+                        except Exception:
+                            tmp_part.unlink(missing_ok=True)
+                            raise
+                        finally:
+                            dl.close()
+                    else:
+                        dl.close()
 
             desktop_items.append(
                 {

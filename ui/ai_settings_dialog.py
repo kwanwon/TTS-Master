@@ -1,6 +1,6 @@
 import os
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
+    QApplication, QDialog, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
     QLineEdit, QTextEdit, QPushButton, QFileDialog, QMessageBox, QCheckBox
 )
 from PyQt6.QtCore import Qt
@@ -151,7 +151,14 @@ class GlobalAISettingsDialog(QDialog):
         lbl_info_desc = QLabel(
             "아래 내용은 위 링크·파일에서 불러오거나 직접 적어둘 수 있습니다. (AI 대본 생성 시 공통 참고 자료로 활용)"
         )
-        lbl_info_desc.setStyleSheet("color: #475569; font-size: 12px; font-weight: normal;")
+        try:
+            app_inst = QApplication.instance()
+            is_dark = bool(app_inst and app_inst.palette().window().color().lightness() < 128)
+        except Exception:
+            is_dark = False
+        lbl_info_desc.setStyleSheet(
+            f"color: {'#cbd5e1' if is_dark else '#475569'}; font-size: 12px; font-weight: normal;"
+        )
         h_info_top.addWidget(lbl_info_desc)
         h_info_top.addStretch()
 

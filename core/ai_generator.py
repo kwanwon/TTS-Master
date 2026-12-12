@@ -275,7 +275,10 @@ def fetch_text_from_url(url: str) -> str:
             }
         )
         with urllib.request.urlopen(req, timeout=10, context=ctx) as resp:
-            raw_bytes = resp.read()
+            max_fetch_bytes = 2 * 1024 * 1024
+            raw_bytes = resp.read(max_fetch_bytes + 1)
+            if len(raw_bytes) > max_fetch_bytes:
+                raw_bytes = raw_bytes[:max_fetch_bytes]
             content_type = resp.headers.get("Content-Type", "").lower()
 
         # Check if downloaded bytes are a ZIP (.docx)
@@ -322,7 +325,7 @@ class AIGenerator:
             "https://generativelanguage.googleapis.com/v1beta/openai/"
         )
         self.client = (
-            OpenAI(api_key=effective_key, base_url=self.base_url)
+            OpenAI(api_key=effective_key, base_url=self.base_url, timeout=30.0)
             if effective_key else None
         )
 
@@ -332,7 +335,7 @@ class AIGenerator:
         self.env_config = load_gemini_env()
         key = self.env_config.get("GEMINI_API_KEY", "")
         if key:
-            self.client = OpenAI(api_key=key, base_url=self.base_url)
+            self.client = OpenAI(api_key=key, base_url=self.base_url, timeout=30.0)
             return True
         return False
 
@@ -340,7 +343,7 @@ class AIGenerator:
         api_key = (api_key or "").strip()
         if api_key:
             save_gemini_api_key(api_key, self.model)
-            self.client = OpenAI(api_key=api_key, base_url=self.base_url)
+            self.client = OpenAI(api_key=api_key, base_url=self.base_url, timeout=30.0)
 
     def test_connection(self) -> tuple:
         """Tests if the configured Gemini API key and model respond properly."""
