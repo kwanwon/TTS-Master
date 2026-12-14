@@ -1,6 +1,6 @@
 {
-  "version": "1.9.43",
-  "release_date": "2026-12-12",
+  "version": "1.9.44",
+  "release_date": "2026-12-14",
   "app_name": "AIMaster_TTS",
-  "description": "데스크탑 저사양 PC 렉·메모리·다크모드 가독성 최적화, 모바일·태블릿 포털 터치·오디오 UX 개선 및 오라클 서버 메모리/동시성 안정화"
+  "description": "v1.9.43 실행 시 QTimer 누락 오류 긴급 수정 및 AI 커리큘럼 파싱 안정화"
 }

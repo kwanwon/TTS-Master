@@ -1,6 +1,7 @@
 import os
 import re
 import json
+import copy
 import zipfile
 import urllib.request
 import urllib.parse
