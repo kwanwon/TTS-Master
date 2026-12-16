@@ -1,6 +1,6 @@
 {
-  "version": "1.9.44",
-  "release_date": "2026-12-14",
+  "version": "1.9.45",
+  "release_date": "2026-12-16",
   "app_name": "AIMaster_TTS",
-  "description": "v1.9.43 실행 시 QTimer 누락 오류 긴급 수정 및 AI 커리큘럼 파싱 안정화"
+  "description": "음악줄넘기 8박자 신호음 하이라이트 위치 수정 (1~7박 띠 · 8박 삐 정렬 및 4박 밀림 제거)"
 }
