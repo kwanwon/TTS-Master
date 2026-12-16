@@ -19,7 +19,7 @@ from PyQt6.QtGui import QFont, QKeySequence, QShortcut
 
 from ui.daw_timeline import (
     DAWTimeline, AssetListWidget, TrackHeaderPanel, AudioClipItem,
-    NUM_TRACKS, TRACK_NAMES
+    NUM_TRACKS, TRACK_NAMES, TRACK_SHORT_NAMES
 )
 from utils.effects_generator import ensure_default_effects
 from ui.shuttle_run_dialog import ShuttleRunDialog
@@ -278,8 +278,9 @@ class ShortcutGuideDialog(QDialog):
         root.addLayout(grid, 1)
 
         tips = QLabel(
-            "🖱️ 마우스 꿀팁: ① 클립 양끝을 드래그하면 길이 조절 · ② 클립을 위아래 트랙으로 드래그 이동 · "
-            "③ 클립 더블클릭으로 빨간선 바로 이동 · ④ Shift+빈공간 드래그로 여러 클립 한 번에 선택"
+            "🖱️ 마우스 꿀팁: ① 왼쪽 트랙 [전체] 클릭 후 아무 클립이나 드래그하면 트랙 통째 이동 · "
+            "② [⏱시작]으로 트랙별 시작 시간(초) 지정 또는 빨간선으로 한 번에 이동 · "
+            "③ 클립 양끝 드래그로 길이 조절 · ④ Shift+빈공간 드래그로 다중 선택"
         )
         tips.setWordWrap(True)
         tips.setStyleSheet("color: #cbd5e1; font-size: 11px; background-color: #1e293b; padding: 8px; border-radius: 5px;")
@@ -324,6 +325,7 @@ class BgmEightBeatWorker(QThread):
         count_style: str,
         voice_name: str,
         add_beat_guide: bool,
+        intro_cue_mode: str = "ready",
         parent=None,
     ):
         super().__init__(parent)
@@ -335,6 +337,7 @@ class BgmEightBeatWorker(QThread):
         self.count_style = count_style
         self.voice_name = voice_name
         self.add_beat_guide = add_beat_guide
+        self.intro_cue_mode = (intro_cue_mode or "ready").strip()
 
     def run(self):
         try:
@@ -355,7 +358,8 @@ class BgmEightBeatWorker(QThread):
                 first_beat_sec=self.first_beat_sec,
                 lang=self.lang,
                 count_style=self.count_style,
-                use_pre_cue=True,
+                use_pre_cue=(self.intro_cue_mode != "none"),
+                intro_cue_mode=self.intro_cue_mode,
             )
 
             count_events = [e for e in events if e.get("type") in ("count", "pre_cue") and (e.get("text") or "").strip()]
@@ -447,7 +451,7 @@ class BgmEightBeatWorker(QThread):
                     "text": txt,
                     "file": wav_p,
                     "time": round(self.bgm_clip_time + float(ev["time"]), 3),
-                    "track": 3,
+                    "track": int(ev.get("track", 3)),
                     "duration": dur_s,
                     "vol": 1.5,
                 })
@@ -474,13 +478,18 @@ class BgmEightBeatWorker(QThread):
                         "vol": 0.0,
                     })
 
+            beat_start_sec = next(
+                (float(e["time"]) for e in events if e.get("beat_active")),
+                self.first_beat_sec,
+            )
             if self.add_beat_guide:
                 self.progress.emit(85, "4/4 리듬 비트 가이드 생성 중...")
-                start_ms = int(round(self.first_beat_sec * 1000))
+                beat_start_ms = max(0, int(round(beat_start_sec * 1000)))
                 total_ms = int(round(self.bgm_duration_sec * 1000))
+                span_ms = max(500, total_ms - beat_start_ms)
                 beat_seg = JumpRopeEngine.synthesize_beat_guide(
-                    total_duration_ms=total_ms,
-                    beat_windows=[(start_ms, total_ms, self.bpm)],
+                    total_duration_ms=span_ms,
+                    beat_windows=[(0, span_ms, self.bpm)],
                     default_bpm=self.bpm,
                     gain_db=-9.0,
                 )
@@ -489,7 +498,7 @@ class BgmEightBeatWorker(QThread):
                 clips_out.append({
                     "text": f"🥁 4/4 리듬 비트 ({self.bpm} BPM)",
                     "file": beat_wav,
-                    "time": round(self.bgm_clip_time, 3),
+                    "time": round(self.bgm_clip_time + beat_start_sec, 3),
                     "track": 4,
                     "duration": round(len(beat_seg) / 1000.0, 2),
                     "vol": 0.0,
@@ -501,23 +510,31 @@ class BgmEightBeatWorker(QThread):
                 "bpm": self.bpm,
                 "count_clips": sum(1 for c in clips_out if c["track"] == 3),
                 "bgm_duration": self.bgm_duration_sec,
+                "beat_start_sec": round(beat_start_sec, 2),
+                "intro_cue_mode": self.intro_cue_mode,
             })
         except Exception as exc:
             self.failed.emit(str(exc))
 
 
 class BgmEightBeatDialog(QDialog):
-    """Analyzes a BGM clip's tempo & generates synced 8-beat counting until the very end of the song."""
+    """Analyzes a BGM clip's tempo & generates synced 8-beat counting from a user-chosen start position."""
 
-    def __init__(self, bgm_clip: AudioClipItem, parent=None):
+    def __init__(self, bgm_clip: AudioClipItem, playhead_time: float = 0.0, parent=None):
         super().__init__(parent)
         self.bgm_clip = bgm_clip
+        self.playhead_time = max(0.0, float(playhead_time))
         self.generated_result: dict | None = None
         self._probe_worker: _BgmProbeWorker | None = None
         self._worker: BgmEightBeatWorker | None = None
+        self._detected_fb: float = 0.0
+        self._user_set_start: bool = False
+
+        max_start = max(10.0, round(bgm_clip.duration_sec - 0.5, 2))
+        self._rel_playhead = max(0.0, min(max_start, round(self.playhead_time - bgm_clip.time_sec, 2)))
 
         self.setWindowTitle("🥁 BGM 속도에 맞춰 끝까지 8박자 구령 넣기")
-        self.resize(480, 340)
+        self.resize(520, 420)
 
         root = QVBoxLayout(self)
         root.setSpacing(10)
@@ -542,46 +559,95 @@ class BgmEightBeatDialog(QDialog):
         self.spin_bpm.setRange(70, 180)
         self.spin_bpm.setValue(120)
         self.spin_bpm.setSuffix(" BPM")
+        self.spin_bpm.valueChanged.connect(self._update_schedule_preview)
         form.addWidget(self.spin_bpm, 0, 1)
 
-        form.addWidget(QLabel("첫 박자 시작점 (초):"), 1, 0)
+        form.addWidget(QLabel("8박자 시작 위치 (초):"), 1, 0)
+        start_row = QHBoxLayout()
+        start_row.setContentsMargins(0, 0, 0, 0)
+        start_row.setSpacing(5)
         self.spin_first_beat = QDoubleSpinBox()
-        self.spin_first_beat.setRange(0.0, 10.0)
+        self.spin_first_beat.setRange(0.0, max_start)
         self.spin_first_beat.setDecimals(2)
-        self.spin_first_beat.setSingleStep(0.05)
+        self.spin_first_beat.setSingleStep(0.10)
         self.spin_first_beat.setValue(0.0)
         self.spin_first_beat.setSuffix(" 초")
-        form.addWidget(self.spin_first_beat, 1, 1)
+        if self._rel_playhead >= 0.5:
+            self.spin_first_beat.setValue(self._rel_playhead)
+            self._user_set_start = True
+        self.spin_first_beat.valueChanged.connect(self._on_manual_start_changed)
 
-        form.addWidget(QLabel("구령 언어:"), 2, 0)
+        self.btn_use_playhead = QPushButton(f"📍 빨간선({self._rel_playhead:.2f}초)")
+        self.btn_use_playhead.setToolTip("타임라인의 현재 빨간선 위치를 8박자 시작 위치로 바로 적용합니다.")
+        self.btn_use_playhead.setStyleSheet(
+            "QPushButton { background-color: #1e3a8a; color: #dbeafe; border: 1px solid #3b82f6;"
+            " border-radius: 4px; padding: 4px 8px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #2563eb; color: white; }"
+        )
+        self.btn_use_playhead.clicked.connect(self._apply_playhead_start)
+
+        self.btn_use_detected_fb = QPushButton("⚡ 감지 첫박자")
+        self.btn_use_detected_fb.setEnabled(False)
+        self.btn_use_detected_fb.setToolTip("BGM에서 자동 감지된 첫 박자 위치로 되돌립니다.")
+        self.btn_use_detected_fb.setStyleSheet(
+            "QPushButton { background-color: #334155; color: #f8fafc; border: 1px solid #475569;"
+            " border-radius: 4px; padding: 4px 8px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #475569; }"
+            "QPushButton:disabled { color: #64748b; }"
+        )
+        self.btn_use_detected_fb.clicked.connect(self._apply_detected_fb)
+
+        start_row.addWidget(self.spin_first_beat, 1)
+        start_row.addWidget(self.btn_use_playhead)
+        start_row.addWidget(self.btn_use_detected_fb)
+        form.addLayout(start_row, 1, 1)
+
+        form.addWidget(QLabel("시작 전 준비 멘트:"), 2, 0)
+        self.combo_intro_cue = QComboBox()
+        from core.jump_rope_engine import JR_COUNT_STYLES, JR_INTRO_CUE_MODES
+        for ik, ilbl in JR_INTRO_CUE_MODES.items():
+            self.combo_intro_cue.addItem(ilbl, ik)
+        self.combo_intro_cue.currentIndexChanged.connect(self._update_schedule_preview)
+        form.addWidget(self.combo_intro_cue, 2, 1)
+
+        form.addWidget(QLabel("구령 언어:"), 3, 0)
         self.combo_lang = QComboBox()
         self.combo_lang.addItem("한국어 (하나, 둘! · 셋, 넷!)", "kr")
         self.combo_lang.addItem("영어 (One, two! · Three, four!)", "en_only_1")
-        form.addWidget(self.combo_lang, 2, 1)
+        self.combo_lang.currentIndexChanged.connect(self._update_schedule_preview)
+        form.addWidget(self.combo_lang, 3, 1)
 
-        form.addWidget(QLabel("구령 스타일:"), 3, 0)
+        form.addWidget(QLabel("구령 스타일:"), 4, 0)
         self.combo_style = QComboBox()
-        from core.jump_rope_engine import JR_COUNT_STYLES
         for k, lbl in JR_COUNT_STYLES.items():
             self.combo_style.addItem(lbl, k)
-        form.addWidget(self.combo_style, 3, 1)
+        self.combo_style.currentIndexChanged.connect(self._update_schedule_preview)
+        form.addWidget(self.combo_style, 4, 1)
 
-        form.addWidget(QLabel("목소리 (화자):"), 4, 0)
+        form.addWidget(QLabel("목소리 (화자):"), 5, 0)
         self.combo_voice = QComboBox()
         self.combo_voice.addItems([
             "선히 (한국어 여성 · 추천)",
             "인준 (한국어 남성)",
             "현수 (한국어 남성 · 다국어)",
         ])
-        form.addWidget(self.combo_voice, 4, 1)
+        form.addWidget(self.combo_voice, 5, 1)
 
         root.addLayout(form)
+
+        self.lbl_schedule_preview = QLabel("")
+        self.lbl_schedule_preview.setWordWrap(True)
+        self.lbl_schedule_preview.setStyleSheet(
+            "background-color: #0f172a; color: #fde68a; border: 1px solid #f59e0b;"
+            " border-radius: 5px; padding: 6px 8px; font-size: 11px; font-weight: bold;"
+        )
+        root.addWidget(self.lbl_schedule_preview)
 
         self.chk_beat_guide = QCheckBox("🥁 트랙 5에 4/4 리듬 비트(드럼)도 함께 넣기")
         self.chk_beat_guide.setChecked(True)
         root.addWidget(self.chk_beat_guide)
 
-        self.chk_clear_t4 = QCheckBox("🧹 기존 트랙 4(누적/구령) 비우고 새로 넣기")
+        self.chk_clear_t4 = QCheckBox("🧹 기존 트랙 4(구령·박자) 비우고 새로 넣기")
         self.chk_clear_t4.setChecked(True)
         root.addWidget(self.chk_clear_t4)
 
@@ -600,21 +666,75 @@ class BgmEightBeatDialog(QDialog):
         btn_row.addWidget(self.btn_run)
         root.addLayout(btn_row)
 
+        self._update_schedule_preview()
+
         # Launch async BPM detection
         self._probe_worker = _BgmProbeWorker(bgm_clip.file_path, parent=self)
         self._probe_worker.finished_probe.connect(self._on_probe_done)
         self._probe_worker.start()
+
+    def _on_manual_start_changed(self, _val: float):
+        self._user_set_start = True
+        self._update_schedule_preview()
+
+    def _apply_playhead_start(self):
+        self._user_set_start = True
+        self.spin_first_beat.setValue(self._rel_playhead)
+        self._update_schedule_preview()
+
+    def _apply_detected_fb(self):
+        self._user_set_start = True
+        self.spin_first_beat.setValue(self._detected_fb)
+        self._update_schedule_preview()
+
+    def _update_schedule_preview(self):
+        bpm = max(70, int(self.spin_bpm.value()))
+        beat_sec = 60.0 / bpm
+        start_s = float(self.spin_first_beat.value())
+        intro = self.combo_intro_cue.currentData() or "ready"
+        is_en = (self.combo_lang.currentData() or "kr") != "kr"
+        if intro == "none":
+            if start_s > 0.05:
+                msg = f"💡 미리보기: 0.0초~{start_s:.1f}초 음악 리듬만 ➔ {start_s:.1f}초부터 바로 8박자 시작!"
+            else:
+                msg = f"💡 미리보기: {start_s:.1f}초부터 예비 멘트 없이 바로 8박자 시작!"
+        elif intro in ("ready", "ready_go"):
+            cue_lbl = ("Ready!" if is_en else "준비!") if intro == "ready" else ("Ready, go!" if is_en else "준비, 시작!")
+            pre_slot = 2.0 * beat_sec
+            if start_s >= pre_slot:
+                cue_t = start_s - pre_slot
+                msg = f"💡 미리보기: 0.0초~{cue_t:.1f}초 리듬만 ➔ {cue_t:.1f}초 [{cue_lbl}] ➔ {start_s:.1f}초부터 8박자(띠·삐) 시작!"
+            else:
+                b1_t = start_s + pre_slot
+                msg = f"💡 미리보기: {start_s:.1f}초 [{cue_lbl}] ➔ {b1_t:.1f}초부터 8박자(띠·삐) 시작!"
+        else:
+            cue_lbl = "5, 6, 7, 8!" if is_en else "다섯, 여섯, 일곱, 여덟!"
+            pre_slot = 4.0 * beat_sec
+            if start_s >= pre_slot:
+                cue_t = start_s - pre_slot
+                msg = f"💡 미리보기: 0.0초~{cue_t:.1f}초 리듬만 ➔ {cue_t:.1f}초 [{cue_lbl}] ➔ {start_s:.1f}초부터 8박자 시작!"
+            else:
+                b1_t = start_s + pre_slot
+                msg = f"💡 미리보기: {start_s:.1f}초 [{cue_lbl}] ➔ {b1_t:.1f}초부터 8박자 시작!"
+        self.lbl_schedule_preview.setText(msg)
 
     def _on_probe_done(self, info: dict):
         bpm = info.get("bpm")
         fb = float(info.get("first_beat_sec", 0.0) or 0.0)
         if bpm is not None:
             self.spin_bpm.setValue(max(70, min(180, int(bpm))))
-            self.spin_first_beat.setValue(max(0.0, min(10.0, fb)))
-            self.lbl_detect.setText(f"✅ 감지 완료: 약 {self.spin_bpm.value()} BPM · 첫 박자 {fb:.2f}초")
+            self._detected_fb = max(0.0, min(self.spin_first_beat.maximum(), round(fb, 2)))
+            self.btn_use_detected_fb.setText(f"⚡ 첫박자({self._detected_fb:.2f}초)")
+            self.btn_use_detected_fb.setEnabled(True)
+            if not self._user_set_start:
+                self.spin_first_beat.blockSignals(True)
+                self.spin_first_beat.setValue(self._detected_fb)
+                self.spin_first_beat.blockSignals(False)
+            self.lbl_detect.setText(f"✅ 감지 완료: 약 {self.spin_bpm.value()} BPM · 감지 첫 박자 {self._detected_fb:.2f}초")
             self.lbl_detect.setStyleSheet("color: #16a34a; font-weight: bold;")
+            self._update_schedule_preview()
         else:
-            self.lbl_detect.setText("⚠️ 자동 감지 실패 — 아래 BPM을 직접 맞춰주세요 (기본 120 BPM)")
+            self.lbl_detect.setText("⚠️ 자동 감지 실패 — 아래 BPM과 시작 위치를 직접 맞춰주세요 (기본 120 BPM)")
             self.lbl_detect.setStyleSheet("color: #d97706; font-weight: bold;")
 
     def _start_build(self):
@@ -630,6 +750,7 @@ class BgmEightBeatDialog(QDialog):
             count_style=self.combo_style.currentData() or "groovy_phrase",
             voice_name=self.combo_voice.currentText(),
             add_beat_guide=self.chk_beat_guide.isChecked(),
+            intro_cue_mode=self.combo_intro_cue.currentData() or "ready",
             parent=self,
         )
         self._worker.progress.connect(lambda p, m: (self.progress.setValue(p), self.lbl_detect.setText(m)))
@@ -653,6 +774,98 @@ class BgmEightBeatDialog(QDialog):
             if w is not None and w.isRunning():
                 w.wait(500)
         super().closeEvent(event)
+
+
+class TrackStartOffsetDialog(QDialog):
+    """Sets the starting timestamp of an entire track (or all non-BGM guidance tracks T2~T5 together)."""
+
+    def __init__(
+        self,
+        track_idx: int,
+        track_name: str,
+        clip_count: int,
+        current_start_sec: float,
+        playhead_sec: float,
+        has_other_guidance_tracks: bool = False,
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.track_idx = int(track_idx)
+        self.current_start_sec = max(0.0, float(current_start_sec))
+        self.playhead_sec = max(0.0, float(playhead_sec))
+
+        self.setWindowTitle(f"⏱️ {track_name} 시작 위치 정하기")
+        self.resize(440, 235)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(10)
+
+        lbl_info = QLabel(
+            f"📌 <b>{track_name}</b> (총 {clip_count}개 클립)<br>"
+            f"현재 첫 클립 시작 위치: <b>{self.current_start_sec:.2f}초</b> — 모든 클립 간격을 유지한 채 한 번에 이동합니다."
+        )
+        lbl_info.setWordWrap(True)
+        root.addWidget(lbl_info)
+
+        row_spin = QHBoxLayout()
+        row_spin.addWidget(QLabel("<b>새 시작 위치 (초):</b>"))
+        self.spin_target = QDoubleSpinBox()
+        self.spin_target.setRange(0.0, 36000.0)
+        self.spin_target.setDecimals(2)
+        self.spin_target.setSingleStep(0.10)
+        self.spin_target.setSuffix(" 초")
+        self.spin_target.setValue(self.current_start_sec)
+        row_spin.addWidget(self.spin_target, 1)
+        root.addLayout(row_spin)
+
+        row_quick = QHBoxLayout()
+        btn_ph = QPushButton(f"📍 현재 빨간선 위치 ({self.playhead_sec:.2f}초)")
+        btn_ph.setStyleSheet(
+            "QPushButton { background-color: #1e3a8a; color: #dbeafe; border: 1px solid #3b82f6;"
+            " border-radius: 4px; padding: 5px 10px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #2563eb; color: white; }"
+        )
+        btn_ph.clicked.connect(lambda: self.spin_target.setValue(round(self.playhead_sec, 2)))
+
+        btn_zero = QPushButton("⏮️ 0.00초로")
+        btn_zero.clicked.connect(lambda: self.spin_target.setValue(0.0))
+        row_quick.addWidget(btn_ph, 2)
+        row_quick.addWidget(btn_zero, 1)
+        root.addLayout(row_quick)
+
+        row_nudge = QHBoxLayout()
+        row_nudge.setSpacing(4)
+        for delta, lbl in ((-1.0, "-1.0s"), (-0.5, "-0.5s"), (-0.1, "-0.1s"), (0.1, "+0.1s"), (0.5, "+0.5s"), (1.0, "+1.0s")):
+            b = QPushButton(lbl)
+            b.clicked.connect(lambda _=False, d=delta: self.spin_target.setValue(max(0.0, round(self.spin_target.value() + d, 2))))
+            row_nudge.addWidget(b)
+        root.addLayout(row_nudge)
+
+        self.chk_move_guidance_group = QCheckBox(
+            "🔗 BGM(T1) 제외 구령·안내·비트(T2~T5)도 같은 간격으로 함께 이동"
+        )
+        self.chk_move_guidance_group.setChecked(False)
+        self.chk_move_guidance_group.setVisible(self.track_idx != 0 and has_other_guidance_tracks)
+        root.addWidget(self.chk_move_guidance_group)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        btn_cancel = QPushButton("취소")
+        btn_cancel.clicked.connect(self.reject)
+        btn_apply = QPushButton("✅ 시작 위치 적용")
+        btn_apply.setStyleSheet(
+            "background-color: #16a34a; color: white; font-weight: bold; padding: 7px 14px; border-radius: 5px;"
+        )
+        btn_apply.clicked.connect(self.accept)
+        btn_row.addWidget(btn_cancel)
+        btn_row.addWidget(btn_apply)
+        root.addLayout(btn_row)
+
+    def get_target_start_sec(self) -> float:
+        return max(0.0, round(self.spin_target.value(), 3))
+
+    def move_guidance_group(self) -> bool:
+        return bool(self.chk_move_guidance_group.isVisible() and self.chk_move_guidance_group.isChecked())
 
 
 class AudioEditorTab(QWidget):
@@ -1115,6 +1328,64 @@ class AudioEditorTab(QWidget):
         ic_lay.addStretch(1)
         self.inspector_controls.setVisible(False)
         insp_lay.addWidget(self.inspector_controls, stretch=1)
+
+        # Multi-clip group start-position inspector (shown when 2+ clips or a whole track is selected)
+        self.multi_inspector_controls = QWidget()
+        self.multi_inspector_controls.setStyleSheet(
+            "QWidget { background: transparent; border: none; }"
+            "QDoubleSpinBox { background-color: #1e293b; color: #f8fafc; border: 1px solid #475569;"
+            " border-radius: 4px; padding: 2px 4px; font-weight: bold; }"
+            "QDoubleSpinBox:focus { border-color: #38bdf8; }"
+        )
+        mc_lay = QHBoxLayout(self.multi_inspector_controls)
+        mc_lay.setContentsMargins(0, 0, 0, 0)
+        mc_lay.setSpacing(6)
+
+        self.lbl_multi_sel = QLabel("")
+        self.lbl_multi_sel.setStyleSheet("color: #38bdf8; font-weight: bold; font-size: 12px;")
+
+        lbl_mstart = QLabel("시작 위치:")
+        lbl_mstart.setStyleSheet("color: #cbd5e1; font-size: 11px;")
+        self.spin_multi_start = QDoubleSpinBox()
+        self.spin_multi_start.setRange(0.0, 36000.0)
+        self.spin_multi_start.setDecimals(2)
+        self.spin_multi_start.setSingleStep(0.1)
+        self.spin_multi_start.setSuffix("s")
+        self.spin_multi_start.setFixedWidth(84)
+
+        self.btn_multi_apply = QPushButton("적용")
+        self.btn_multi_apply.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_multi_apply.setStyleSheet(
+            "QPushButton { background-color: #16a34a; color: white; border: none;"
+            " border-radius: 4px; padding: 4px 9px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #15803d; }"
+        )
+        self.btn_multi_apply.clicked.connect(self._on_multi_start_apply)
+
+        self.btn_multi_to_ph = QPushButton("📍 빨간선으로")
+        self.btn_multi_to_ph.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_multi_to_ph.setToolTip("선택된 모든 클립의 첫 시작을 현재 빨간선 위치로 한 번에 이동합니다.")
+        self.btn_multi_to_ph.setStyleSheet(
+            "QPushButton { background-color: #1e3a8a; color: #dbeafe; border: 1px solid #3b82f6;"
+            " border-radius: 4px; padding: 4px 8px; font-size: 11px; font-weight: bold; }"
+            "QPushButton:hover { background-color: #2563eb; color: white; }"
+        )
+        self.btn_multi_to_ph.clicked.connect(self._on_multi_to_playhead)
+
+        mc_lay.addWidget(self.lbl_multi_sel)
+        mc_lay.addWidget(lbl_mstart)
+        mc_lay.addWidget(self.spin_multi_start)
+        mc_lay.addWidget(self.btn_multi_apply)
+        mc_lay.addWidget(self.btn_multi_to_ph)
+        for delta, lbl in ((-0.5, "◀0.5s"), (-0.1, "◀0.1s"), (0.1, "0.1s▶"), (0.5, "0.5s▶")):
+            b_nudge = QPushButton(lbl)
+            b_nudge.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b_nudge.setStyleSheet(self._BTN_ACTION_CSS)
+            b_nudge.clicked.connect(lambda _=False, d=delta: self._on_multi_nudge(d))
+            mc_lay.addWidget(b_nudge)
+        mc_lay.addStretch(1)
+        self.multi_inspector_controls.setVisible(False)
+        insp_lay.addWidget(self.multi_inspector_controls, stretch=1)
         top_layout.addWidget(inspector_frame)
 
         # 시그널 연결
@@ -1125,6 +1396,8 @@ class AudioEditorTab(QWidget):
 
         self.track_header.mixSettingsChanged.connect(self.trigger_auto_mix)
         self.track_header.trackClearRequested.connect(self.timeline_view.clear_track)
+        self.track_header.trackSelectAllRequested.connect(self.on_select_track_clips)
+        self.track_header.trackSetStartRequested.connect(self.open_track_start_dialog)
 
         self.timeline_view.playheadDisplayChanged.connect(self.track_header.set_playhead_display)
         self.timeline_view.historyChanged.connect(self._on_history_changed)
@@ -1133,6 +1406,9 @@ class AudioEditorTab(QWidget):
         self.timeline_view.zoomChanged.connect(self._sync_zoom_slider)
         self.timeline_view.playPauseRequested.connect(self.toggle_play_pause)
         self.timeline_view.bgmEightBeatRequested.connect(self.open_bgm_eight_beat_dialog)
+        self.timeline_view.trackSelectAllRequested.connect(self.on_select_track_clips)
+        self.timeline_view.trackSetStartRequested.connect(self.open_track_start_dialog)
+        self.timeline_view.trackMoveToPlayheadRequested.connect(self.on_move_track_to_playhead)
 
         self.timeline_view.itemDropped.connect(self.on_item_dropped_on_timeline)
         self.timeline_view.externalFileDropped.connect(self.on_external_file_dropped)
@@ -1378,6 +1654,7 @@ class AudioEditorTab(QWidget):
         if len(sel) == 1:
             clip = sel[0]
             self.lbl_inspector_hint.setVisible(False)
+            self.multi_inspector_controls.setVisible(False)
             self.inspector_controls.setVisible(True)
             self._updating_inspector = True
             try:
@@ -1396,16 +1673,102 @@ class AudioEditorTab(QWidget):
                 self._updating_inspector = False
         elif len(sel) > 1:
             self.inspector_controls.setVisible(False)
-            self.lbl_inspector_hint.setVisible(True)
-            self.lbl_inspector_hint.setText(
-                f"선택됨: {len(sel)}개 클립 (함께 드래그 이동 · Ctrl+D 삭제 · Shift+Del 당겨삭제 · Ctrl+R 복제)"
-            )
+            self.lbl_inspector_hint.setVisible(False)
+            self.multi_inspector_controls.setVisible(True)
+            tracks = sorted({c.track_idx for c in sel})
+            if len(tracks) == 1 and tracks[0] < len(TRACK_SHORT_NAMES):
+                tr_tag = f" ({TRACK_SHORT_NAMES[tracks[0]]})"
+            else:
+                tr_tag = f" ({len(tracks)}개 트랙)"
+            min_t = min(c.time_sec for c in sel)
+            self.lbl_multi_sel.setText(f"선택: {len(sel)}개{tr_tag}")
+            self.spin_multi_start.blockSignals(True)
+            self.spin_multi_start.setValue(round(min_t, 2))
+            self.spin_multi_start.blockSignals(False)
         else:
             self.inspector_controls.setVisible(False)
+            self.multi_inspector_controls.setVisible(False)
             self.lbl_inspector_hint.setVisible(True)
             self.lbl_inspector_hint.setText(
-                "💡 팁: 클립 양끝 드래그 길이조절 · 더블클릭 빨간선 이동 · Ctrl+B 자르기 · Ctrl+D 삭제 · Space 재생 · Ctrl+Z 실행취소"
+                "💡 팁: 트랙 왼쪽 [전체]로 통째 드래그 · [⏱시작]으로 시작 시간 지정 · Ctrl+B 자르기 · Ctrl+D 삭제 · Ctrl+Z 실행취소"
             )
+
+    def _on_multi_start_apply(self):
+        sel = self.timeline_view.selected_clips()
+        if not sel:
+            return
+        target = self.spin_multi_start.value()
+        delta = self.timeline_view.shift_clips_to_start(sel, target, push_undo=True)
+        if abs(delta) >= 1e-4:
+            self._set_bubble_tip(f"⏱️ 선택된 {len(sel)}개 클립의 시작 위치를 {target:.2f}초로 이동했습니다! (Ctrl+Z로 되돌리기 가능)")
+
+    def _on_multi_to_playhead(self):
+        sel = self.timeline_view.selected_clips()
+        if not sel:
+            return
+        ph = max(0.0, self.timeline_view.playhead_time)
+        delta = self.timeline_view.shift_clips_to_start(sel, ph, push_undo=True)
+        if abs(delta) >= 1e-4:
+            self._set_bubble_tip(f"📍 선택된 {len(sel)}개 클립을 빨간선 위치({ph:.2f}초)로 한 번에 이동했습니다!")
+
+    def _on_multi_nudge(self, delta_sec: float):
+        sel = self.timeline_view.selected_clips()
+        if not sel:
+            return
+        self.timeline_view.shift_clips_by_delta(sel, delta_sec, push_undo=True)
+
+    def on_select_track_clips(self, track_idx: int, additive: bool = False):
+        clips = self.timeline_view.select_track_clips(track_idx, additive=additive)
+        tr_name = TRACK_SHORT_NAMES[track_idx] if track_idx < len(TRACK_SHORT_NAMES) else f"T{track_idx + 1}"
+        if not clips:
+            self._set_bubble_tip(f"ℹ️ {tr_name} 트랙에 선택할 클립이 없습니다.")
+            return
+        self._set_bubble_tip(
+            f"📌 {tr_name} 클립 {len(clips)}개를 전체 선택했습니다! 아무 클립이나 좌우로 드래그하거나 아래 [시작 위치]·[📍 빨간선으로]로 한 번에 옮기세요."
+        )
+
+    def on_move_track_to_playhead(self, track_idx: int):
+        clips = self.timeline_view.clips_on_track(track_idx)
+        tr_name = TRACK_SHORT_NAMES[track_idx] if track_idx < len(TRACK_SHORT_NAMES) else f"T{track_idx + 1}"
+        if not clips:
+            self._set_bubble_tip(f"ℹ️ {tr_name} 트랙에 이동할 클립이 없습니다.")
+            return
+        ph = max(0.0, self.timeline_view.playhead_time)
+        self.timeline_view.shift_clips_to_start(clips, ph, push_undo=True)
+        self._set_bubble_tip(f"📍 {tr_name} 전체({len(clips)}개)를 빨간선 위치({ph:.2f}초)로 이동했습니다!")
+
+    def open_track_start_dialog(self, track_idx: int):
+        clips = self.timeline_view.clips_on_track(track_idx)
+        tr_name = TRACK_NAMES[track_idx] if track_idx < len(TRACK_NAMES) else f"트랙 {track_idx + 1}"
+        if not clips:
+            QMessageBox.information(self, "클립 없음", f"{tr_name}에 배치된 클립이 없습니다.")
+            return
+        cur_start = min(c.time_sec for c in clips)
+        other_guidance = [
+            c for c in self.timeline_view.all_clips()
+            if c.track_idx != 0 and c.track_idx != track_idx
+        ]
+        dlg = TrackStartOffsetDialog(
+            track_idx=track_idx,
+            track_name=tr_name,
+            clip_count=len(clips),
+            current_start_sec=cur_start,
+            playhead_sec=self.timeline_view.playhead_time,
+            has_other_guidance_tracks=len(other_guidance) > 0,
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            target = dlg.get_target_start_sec()
+            if dlg.move_guidance_group():
+                delta = target - cur_start
+                group_clips = [c for c in self.timeline_view.all_clips() if c.track_idx != 0]
+                applied = self.timeline_view.shift_clips_by_delta(group_clips, delta, push_undo=True)
+                self._set_bubble_tip(
+                    f"🔗 BGM(T1) 제외 구령·안내·비트 {len(group_clips)}개를 {applied:+.2f}초 이동했습니다! ({tr_name} 기준 {target:.2f}초)"
+                )
+            else:
+                self.timeline_view.shift_clips_to_start(clips, target, push_undo=True)
+                self._set_bubble_tip(f"⏱️ {tr_name} 전체({len(clips)}개)의 시작 위치를 {target:.2f}초로 이동했습니다!")
 
     def _on_inspector_changed(self, _val=None):
         if self._updating_inspector:
@@ -1466,7 +1829,11 @@ class AudioEditorTab(QWidget):
             )
             return
 
-        dlg = BgmEightBeatDialog(bgm_clip, parent=self)
+        dlg = BgmEightBeatDialog(
+            bgm_clip,
+            playhead_time=self.timeline_view.playhead_time,
+            parent=self,
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.generated_result:
             res = dlg.generated_result
             new_clips = res.get("clips", [])

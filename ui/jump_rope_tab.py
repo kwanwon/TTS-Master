@@ -36,7 +36,7 @@ from PyQt6.QtWidgets import (
     QRadioButton, QButtonGroup, QSlider, QCheckBox, QFileDialog, QMessageBox,
     QComboBox, QProgressBar, QGroupBox, QScrollArea, QLineEdit, QTextEdit,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QApplication, QInputDialog, QFrame, QDialog,
+    QApplication, QInputDialog, QFrame, QDialog, QDoubleSpinBox,
 )
 from PyQt6.QtCore import Qt, QThread, QTimer, pyqtSignal
 
@@ -46,6 +46,7 @@ from core.jump_rope_engine import (
     DEFAULT_JR_STAGES,
     JR_CADENCE_LABELS,
     JR_COUNT_STYLES,
+    JR_INTRO_CUE_MODES,
     JR_RECOVERY_MODES,
     JR_PRESETS,
     MASTER_JR_MOVEMENTS,
@@ -462,10 +463,12 @@ class JumpRopeSynthThread(QThread):
                 )
                 return
 
+            raw_start_off = sched.get("start_offset_sec")
+            start_off = 1.0 if raw_start_off is None else max(0.0, float(raw_start_off))
             events, duck_segments, beat_windows, total_duration_sec = JumpRopeEngine.cascade_realign_events(
                 events,
                 trans_gap_sec=0.45,
-                start_offset_sec=float(sched.get("start_offset_sec", 1.0) or 1.0),
+                start_offset_sec=start_off,
             )
             if (self.params.get("bgm_fill_to_end") or self.params.get("bgm_full_8beat_mode")) and bgm_total_sec > total_duration_sec:
                 total_duration_sec = round(bgm_total_sec, 2)
@@ -493,6 +496,8 @@ class JumpRopeSynthThread(QThread):
                 master_canvas = master_canvas.overlay(bgm_track, position=0)
 
             beat_clip_path = None
+            beat_clip_time_sec = 0.0
+            beat_clip_dur_sec = total_duration_sec
             if use_beat_guide and beat_windows and beat_vol_pct > 0:
                 beat_seg = JumpRopeEngine.synthesize_beat_guide(
                     total_duration_ms=total_duration_ms,
@@ -501,7 +506,14 @@ class JumpRopeSynthThread(QThread):
                     gain_db=beat_vol_db,
                 )
                 beat_clip_path = os.path.join("projects", "temp_tts", f"jr_beat_{uuid.uuid4().hex[:6]}.wav")
-                beat_seg.export(beat_clip_path, format="wav")
+                first_beat_ms = min(w[0] for w in beat_windows)
+                if 50 < first_beat_ms < (len(beat_seg) - 100):
+                    trimmed_beat = beat_seg[first_beat_ms:]
+                    trimmed_beat.export(beat_clip_path, format="wav")
+                    beat_clip_time_sec = round(first_beat_ms / 1000.0, 3)
+                    beat_clip_dur_sec = round(len(trimmed_beat) / 1000.0, 2)
+                else:
+                    beat_seg.export(beat_clip_path, format="wav")
                 master_canvas = master_canvas.overlay(beat_seg, position=0)
 
             self.progress.emit(75, "최종 음원 통합 마스터링 중...")
@@ -551,9 +563,9 @@ class JumpRopeSynthThread(QThread):
                 timeline_clips.append({
                     "text": f"🥁 [리듬 비트 가이드 {bpm} BPM]",
                     "file": beat_clip_path,
-                    "time": 0.0,
+                    "time": beat_clip_time_sec,
                     "track": 4,
-                    "duration": total_duration_sec,
+                    "duration": beat_clip_dur_sec,
                 })
 
             for ev in events:
@@ -562,7 +574,9 @@ class JumpRopeSynthThread(QThread):
                     continue
                 if ev["type"] in ("bell", "beep", "whistle", "next_voice"):
                     t_idx = 1
-                elif ev["type"] in ("count", "pre_cue", "signal_beat"):
+                elif ev["type"] == "pre_cue":
+                    t_idx = int(ev.get("track", 3))
+                elif ev["type"] in ("count", "signal_beat"):
                     t_idx = 3
                 elif ev.get("is_recovery"):
                     t_idx = 4
@@ -1019,6 +1033,245 @@ class JumpRopeMoveEditDialog(QDialog):
         return copy.deepcopy(self._mov)
 
 
+_JR_CATALOG_CATEGORIES: List[tuple[str, str]] = [
+    ("all", "📋 전체 종목 보기"),
+    ("stage_0_setup", "0. 줄잡기·정렬"),
+    ("stage_1_warmup", "1. 기본 몸풀기"),
+    ("stage_2_basics", "2. 기본기 (입문)"),
+    ("stage_3_applied", "3. 응용·연결"),
+    ("stage_4_advanced", "4. 고난도·스피드"),
+    ("stage_5_cooldown", "5. 마무리 스트레칭"),
+    ("grade_personal", "🏆 개인 급수 (1~28번)"),
+    ("grade_long_rope", "🪢 긴줄·쌍줄 (1~22번)"),
+    ("tuesday_timer", "⏱️ 급수 연습·휴식 타이머"),
+]
+
+
+def _catalog_category_for_movement(mov: Dict[str, Any]) -> str:
+    st = str(mov.get("stage") or "")
+    if st.startswith("grade_p"):
+        return "grade_personal"
+    if st.startswith("grade_lr"):
+        return "grade_long_rope"
+    if st.startswith("stage_tue_"):
+        return "tuesday_timer"
+    return st or "stage_2_basics"
+
+
+def _catalog_category_label(cat_key: str) -> str:
+    for k, lbl in _JR_CATALOG_CATEGORIES:
+        if k == cat_key:
+            return lbl
+    return cat_key
+
+
+class JumpRopeCatalogDialog(QDialog):
+    """Searchable built-in jump rope movement catalog for 1-click swap or multi-add without typing."""
+
+    def __init__(
+        self,
+        single_select: bool = False,
+        current_lang: str = "en_2",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.single_select = bool(single_select)
+        self.current_lang = normalize_lang_code(current_lang)
+        self._selected_ids: List[str] = []
+        self._all_moves: List[Dict[str, Any]] = list(MASTER_JR_MOVEMENTS)
+        self._move_map: Dict[str, Dict[str, Any]] = {m["id"]: m for m in self._all_moves}
+        self._updating_tbl = False
+
+        self.setWindowTitle(
+            "🔄 줄넘기 종목 교체 선택 (클릭으로 바로 선택)"
+            if self.single_select
+            else "📋 줄넘기 종목 도감 — 원하는 종목 골라 넣기"
+        )
+        self.resize(900, 540)
+
+        root = QVBoxLayout(self)
+        root.setSpacing(8)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        top.addWidget(QLabel("<b>분류:</b>"))
+        self.combo_cat = QComboBox()
+        for ck, clbl in _JR_CATALOG_CATEGORIES:
+            self.combo_cat.addItem(clbl, ck)
+        self.combo_cat.currentIndexChanged.connect(self._refresh_list)
+        top.addWidget(self.combo_cat)
+
+        top.addWidget(QLabel("<b>검색:</b>"))
+        self.ed_search = QLineEdit()
+        bind_hangul_composer(self.ed_search)
+        self.ed_search.setPlaceholderText("종목명·번호 검색 (예: 구보, 2단, 7번, 긴줄, 스트레칭)")
+        self.ed_search.textChanged.connect(self._refresh_list)
+        top.addWidget(self.ed_search, 1)
+        root.addLayout(top)
+
+        self.tbl = QTableWidget()
+        if self.single_select:
+            self.tbl.setColumnCount(5)
+            self.tbl.setHorizontalHeaderLabels(["분류", "종목 명칭", "기본 박자", "BPM", "지도 멘트 미리보기"])
+            self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+            self.tbl.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+            self.tbl.setColumnWidth(0, 125)
+            self.tbl.setColumnWidth(1, 210)
+            self.tbl.setColumnWidth(2, 130)
+            self.tbl.cellDoubleClicked.connect(self._on_single_double_click)
+        else:
+            self.tbl.setColumnCount(6)
+            self.tbl.setHorizontalHeaderLabels(["선택", "분류", "종목 명칭", "기본 박자", "BPM", "지도 멘트 미리보기"])
+            self.tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            self.tbl.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+            self.tbl.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+            self.tbl.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+            self.tbl.setColumnWidth(1, 125)
+            self.tbl.setColumnWidth(2, 200)
+            self.tbl.setColumnWidth(3, 130)
+            self.tbl.itemChanged.connect(self._on_multi_item_changed)
+        self.tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        root.addWidget(self.tbl, 1)
+
+        bot = QHBoxLayout()
+        self.lbl_count = QLabel("")
+        self.lbl_count.setStyleSheet("font-weight: bold; color: #2563eb;")
+        bot.addWidget(self.lbl_count)
+        if not self.single_select:
+            btn_clr = QPushButton("선택 해제")
+            btn_clr.clicked.connect(self._clear_multi_selection)
+            bot.addWidget(btn_clr)
+        bot.addStretch(1)
+        btn_cancel = QPushButton("취소")
+        btn_cancel.clicked.connect(self.reject)
+        self.btn_ok = QPushButton("✅ 이 종목으로 교체" if self.single_select else "➕ 선택한 종목 추가")
+        self.btn_ok.setStyleSheet(
+            "background-color: #16a34a; color: white; font-weight: bold; padding: 7px 14px; border-radius: 5px;"
+        )
+        self.btn_ok.clicked.connect(self._on_accept)
+        bot.addWidget(btn_cancel)
+        bot.addWidget(self.btn_ok)
+        root.addLayout(bot)
+
+        self._refresh_list()
+
+    def _filtered_moves(self) -> List[Dict[str, Any]]:
+        cat = self.combo_cat.currentData() or "all"
+        q = compose_hangul_jamo(self.ed_search.text().strip()).lower()
+        out: List[Dict[str, Any]] = []
+        for m in self._all_moves:
+            m_cat = _catalog_category_for_movement(m)
+            if cat != "all" and m_cat != cat:
+                continue
+            if q:
+                hay = " ".join([
+                    str(m.get("name_kr", "")),
+                    str(m.get("name_en", "")),
+                    " ".join(m.get("keywords", [])),
+                    str(m.get("instruction_kr", "")),
+                ]).lower()
+                if q not in hay:
+                    continue
+            out.append(m)
+        return out
+
+    def _refresh_list(self):
+        self._updating_tbl = True
+        self.tbl.setUpdatesEnabled(False)
+        try:
+            self.tbl.blockSignals(True)
+            self.tbl.setRowCount(0)
+            moves = self._filtered_moves()
+            for r, m in enumerate(moves):
+                self.tbl.insertRow(r)
+                cat_lbl = _catalog_category_label(_catalog_category_for_movement(m))
+                cad_lbl = JR_CADENCE_LABELS.get(m.get("cadence_type", "beat_8x4"), m.get("cadence_type", ""))
+                bpm_txt = f"{int(m.get('default_bpm', 120))} BPM"
+                _, cue_txt = JumpRopeEngine.get_movement_text(m, self.current_lang, "detailed")
+                col_off = 0
+                if not self.single_select:
+                    chk = QTableWidgetItem()
+                    chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                    chk.setCheckState(Qt.CheckState.Checked if m["id"] in self._selected_ids else Qt.CheckState.Unchecked)
+                    chk.setData(Qt.ItemDataRole.UserRole, m["id"])
+                    self.tbl.setItem(r, 0, chk)
+                    col_off = 1
+
+                it_cat = QTableWidgetItem(cat_lbl)
+                it_cat.setData(Qt.ItemDataRole.UserRole, m["id"])
+                self.tbl.setItem(r, col_off, it_cat)
+                self.tbl.setItem(r, col_off + 1, QTableWidgetItem(m.get("name_kr", "")))
+                self.tbl.setItem(r, col_off + 2, QTableWidgetItem(cad_lbl))
+                self.tbl.setItem(r, col_off + 3, QTableWidgetItem(bpm_txt))
+                self.tbl.setItem(r, col_off + 4, QTableWidgetItem(cue_txt))
+            self.tbl.blockSignals(False)
+        finally:
+            self.tbl.setUpdatesEnabled(True)
+            self._updating_tbl = False
+        self._update_count_label()
+
+    def _update_count_label(self):
+        if self.single_select:
+            self.lbl_count.setText(f"검색 결과: {self.tbl.rowCount()}종목 (더블클릭으로 바로 교체)")
+        else:
+            n = len(self._selected_ids)
+            self.lbl_count.setText(f"검색 결과: {self.tbl.rowCount()}종목 · 선택됨: {n}종목")
+            self.btn_ok.setText(f"➕ 선택한 {n}종목 추가" if n > 0 else "➕ 선택한 종목 추가")
+
+    def _on_multi_item_changed(self, item: QTableWidgetItem):
+        if self._updating_tbl or item.column() != 0:
+            return
+        mid = item.data(Qt.ItemDataRole.UserRole)
+        if not mid:
+            return
+        if item.checkState() == Qt.CheckState.Checked:
+            if mid not in self._selected_ids:
+                self._selected_ids.append(mid)
+        else:
+            if mid in self._selected_ids:
+                self._selected_ids.remove(mid)
+        self._update_count_label()
+
+    def _clear_multi_selection(self):
+        self._selected_ids.clear()
+        self._refresh_list()
+
+    def _on_single_double_click(self, row: int, _col: int):
+        it = self.tbl.item(row, 0)
+        if it:
+            mid = it.data(Qt.ItemDataRole.UserRole)
+            if mid:
+                self._selected_ids = [mid]
+                self.accept()
+
+    def _on_accept(self):
+        if self.single_select:
+            row = self.tbl.currentRow()
+            if row < 0:
+                QMessageBox.information(self, "안내", "교체할 종목을 먼저 클릭해 선택해 주세요.")
+                return
+            it = self.tbl.item(row, 0)
+            mid = it.data(Qt.ItemDataRole.UserRole) if it else None
+            if not mid:
+                return
+            self._selected_ids = [mid]
+            self.accept()
+        else:
+            if not self._selected_ids:
+                QMessageBox.information(self, "안내", "추가할 종목을 1개 이상 체크해 주세요.")
+                return
+            self.accept()
+
+    def get_selected_movements(self) -> List[Dict[str, Any]]:
+        return [copy.deepcopy(self._move_map[mid]) for mid in self._selected_ids if mid in self._move_map]
+
+
 class JumpRopeTab(QWidget):
     """Dedicated Music Jump Rope editing tab with 3-card automation UI and collapsible editor."""
 
@@ -1168,10 +1421,38 @@ class JumpRopeTab(QWidget):
         body_layout = QVBoxLayout(body_widget)
         body_layout.setSpacing(10)
 
-        # Card 1: Progress Stages & Course Presets
-        grp_stage = QGroupBox("1. 🪢 진도별 단계 선택 · 추천 코스 (파일 업로드 시 진도 자동 세분화)")
+        # Card 1: Progress Stages & Course Presets (with 1-click Quick Templates)
+        grp_stage = QGroupBox("1. 🪢 기본 템플릿 · 진도별 단계 선택 (클릭 한 번으로 구성 후 아래에서 종목 조정)")
         grp_stage.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_stage = QVBoxLayout(grp_stage)
+
+        quick_tpl_row = QHBoxLayout()
+        quick_tpl_row.setSpacing(5)
+        quick_tpl_row.addWidget(QLabel("<b>빠른 템플릿:</b>"))
+        self._quick_tpl_buttons: Dict[str, QPushButton] = {}
+        self._quick_tpl_specs = [
+            ("jr_full_standard", "🪢 표준 풀코스"),
+            ("jr_music_flow", "🎵 음악작품 8박자"),
+            ("jr_bgm_full_8beat", "🥁 브금 풀곡 8박자"),
+            ("jr_quick_5min", "⚡ 5분 쾌속"),
+            ("jr_grade_all_28", "🏆 개인 급수(1~28)"),
+            ("jr_long_rope_all_22", "🪢 긴줄·쌍줄(1~22)"),
+        ]
+        tpl_css = (
+            "QPushButton { padding: 4px 8px; border-radius: 5px; border: 1px solid #94a3b8; font-size: 11px; font-weight: bold; }"
+            "QPushButton:checked { background-color: #2563eb; color: white; border-color: #1d4ed8; }"
+        )
+        for pk, plbl in self._quick_tpl_specs:
+            if pk not in JR_PRESETS:
+                continue
+            tb = QPushButton(plbl)
+            tb.setCheckable(True)
+            tb.setStyleSheet(tpl_css)
+            tb.clicked.connect(lambda _=False, key=pk: self._on_quick_template_clicked(key))
+            self._quick_tpl_buttons[pk] = tb
+            quick_tpl_row.addWidget(tb)
+        quick_tpl_row.addStretch(1)
+        l_stage.addLayout(quick_tpl_row)
 
         self.lbl_curriculum_badge = QLabel("📌 현재 구성: 기본 음악줄넘기 진도 (0.줄잡기 ➔ 1.몸풀기 ➔ 2.기본기 ➔ 3.응용 ➔ 4.고난도 ➔ 5.마무리)")
         self.lbl_curriculum_badge.setStyleSheet(
@@ -1189,7 +1470,7 @@ class JumpRopeTab(QWidget):
         l_stage.addWidget(self.stage_grid_widget)
 
         row_pre = QHBoxLayout()
-        row_pre.addWidget(QLabel("<b>추천 코스:</b>"))
+        row_pre.addWidget(QLabel("<b>전체 추천 코스:</b>"))
         self.combo_preset = QComboBox()
         for pk, pdata in JR_PRESETS.items():
             self.combo_preset.addItem(pdata["name_kr"], pk)
@@ -1205,8 +1486,111 @@ class JumpRopeTab(QWidget):
         l_stage.addWidget(self.lbl_preset_desc)
         body_layout.addWidget(grp_stage)
 
-        # Card 2: 9-Tier Language & English Difficulty
-        grp_lang = QGroupBox("2. 🌍 구령 언어 · 영어 난이도 (한·영 3단계 · 100% 영어 5단계)")
+        # Card 2: Always-Visible Applied Movements Builder (Zero-Typing Select, Swap, Reorder & Fine-Tune)
+        grp_tbl = QGroupBox("2. 🎯 적용 종목 구성 (클릭으로 선택 추가 · 🔄교체 · ▲▼순서변경 · 미세조정)")
+        grp_tbl.setStyleSheet("QGroupBox { font-weight: bold; }")
+        l_tbl = QVBoxLayout(grp_tbl)
+        l_tbl.setSpacing(6)
+
+        row_qadd = QHBoxLayout()
+        row_qadd.setSpacing(6)
+        row_qadd.addWidget(QLabel("<b>종목 바로 추가:</b>"))
+        self.combo_quick_cat = QComboBox()
+        for ck, clbl in _JR_CATALOG_CATEGORIES:
+            self.combo_quick_cat.addItem(clbl, ck)
+        self.combo_quick_cat.currentIndexChanged.connect(self._refresh_quick_add_moves)
+        row_qadd.addWidget(self.combo_quick_cat)
+
+        self.combo_quick_move = QComboBox()
+        self.combo_quick_move.setMinimumWidth(220)
+        row_qadd.addWidget(self.combo_quick_move, 1)
+
+        btn_quick_add = QPushButton("➕ 선택 종목 추가")
+        btn_quick_add.setStyleSheet(
+            "background-color: #16a34a; color: white; font-weight: bold; padding: 5px 10px; border-radius: 5px;"
+        )
+        btn_quick_add.setToolTip("선택한 기본 종목을 타이핑 없이 지도 멘트·박자 포함 바로 목록에 추가합니다.")
+        btn_quick_add.clicked.connect(self.quick_add_selected_movement)
+        row_qadd.addWidget(btn_quick_add)
+
+        btn_catalog = QPushButton("📋 종목 도감 (다중 추가)")
+        btn_catalog.setStyleSheet(
+            "background-color: #2563eb; color: white; font-weight: bold; padding: 5px 10px; border-radius: 5px;"
+        )
+        btn_catalog.setToolTip("전체 80+개 줄넘기 종목을 검색하고 여러 개를 체크해 한 번에 추가합니다.")
+        btn_catalog.clicked.connect(self.open_catalog_multi_add)
+        row_qadd.addWidget(btn_catalog)
+
+        btn_add_manual = QPushButton("✍️ 직접 입력")
+        btn_add_manual.setToolTip("도감에 없는 나만의 종목 이름을 직접 입력해 추가합니다.")
+        btn_add_manual.clicked.connect(self.add_custom_movement)
+        row_qadd.addWidget(btn_add_manual)
+        l_tbl.addLayout(row_qadd)
+
+        row_filter = QHBoxLayout()
+        self.chk_only_enabled = QCheckBox("☑️ 실제 적용 종목만 보기")
+        self.chk_only_enabled.setChecked(True)
+        self.chk_only_enabled.setStyleSheet("font-weight: bold;")
+        self.chk_only_enabled.setToolTip("체크하면 실제로 음원에 들어가는 적용 종목만 순서대로 깔끔하게 보여줍니다.")
+        self.chk_only_enabled.toggled.connect(self.refresh_table_display)
+        row_filter.addWidget(self.chk_only_enabled)
+
+        row_filter.addSpacing(8)
+        row_filter.addWidget(QLabel("<b>진도 단계 보기:</b>"))
+        self.combo_stage_filter = QComboBox()
+        self.combo_stage_filter.currentIndexChanged.connect(self.refresh_table_display)
+        row_filter.addWidget(self.combo_stage_filter, 1)
+
+        self.lbl_active_count = QLabel("적용 0종목")
+        self.lbl_active_count.setStyleSheet(
+            "background-color: #1e3a8a; color: #dbeafe; border-radius: 4px; padding: 2px 8px; font-weight: bold; font-size: 11px;"
+            if dark
+            else "background-color: #dbeafe; color: #1e40af; border-radius: 4px; padding: 2px 8px; font-weight: bold; font-size: 11px;"
+        )
+        row_filter.addWidget(self.lbl_active_count)
+        l_tbl.addLayout(row_filter)
+
+        self.table_moves = QTableWidget()
+        self.table_moves.setColumnCount(6)
+        self.table_moves.setHorizontalHeaderLabels(
+            ["적용", "순서 · 단계", "종목 명칭 (더블클릭/🔄 교체)", "사범 지도 멘트 (미세조정)", "박자 · 횟수", "순서 · 편집"]
+        )
+        self.table_moves.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table_moves.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table_moves.setMinimumHeight(230)
+        self.table_moves.itemChanged.connect(self._on_table_item_changed)
+        self.table_moves.cellDoubleClicked.connect(self._on_table_cell_double_clicked)
+        l_tbl.addWidget(self.table_moves)
+
+        h_tbl_btn = QHBoxLayout()
+        btn_del = QPushButton("➖ 선택 삭제")
+        btn_del.clicked.connect(self.delete_selected_movement)
+        btn_up = QPushButton("▲ 위로")
+        btn_up.clicked.connect(self.move_item_up)
+        btn_down = QPushButton("▼ 아래로")
+        btn_down.clicked.connect(self.move_item_down)
+        btn_chk_all = QPushButton("전체 선택")
+        btn_chk_all.clicked.connect(lambda: self.toggle_all_checks(True))
+        btn_unchk_all = QPushButton("전체 해제")
+        btn_unchk_all.clicked.connect(lambda: self.toggle_all_checks(False))
+
+        h_tbl_btn.addWidget(btn_del)
+        h_tbl_btn.addWidget(btn_up)
+        h_tbl_btn.addWidget(btn_down)
+        h_tbl_btn.addStretch()
+        h_tbl_btn.addWidget(btn_chk_all)
+        h_tbl_btn.addWidget(btn_unchk_all)
+        l_tbl.addLayout(h_tbl_btn)
+        body_layout.addWidget(grp_tbl)
+        self._refresh_quick_add_moves()
+
+        # Card 3: 9-Tier Language & English Difficulty
+        grp_lang = QGroupBox("3. 🌍 구령 언어 · 영어 난이도 (한·영 3단계 · 100% 영어 5단계)")
         grp_lang.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_lang = QVBoxLayout(grp_lang)
 
@@ -1266,8 +1650,8 @@ class JumpRopeTab(QWidget):
         l_lang.addWidget(self.lbl_lang_sample)
         body_layout.addWidget(grp_lang)
 
-        # Card 3: BPM, Rhythm Guide, Speaker & BGM
-        grp_opt = QGroupBox("3. 🎵 음악(BPM) · 리듬 가이드 · 목소리 자동 설정")
+        # Card 4: BPM, Start Position, Rhythm Guide, Speaker & BGM
+        grp_opt = QGroupBox("4. 🎵 음악(BPM) · 8박자 시작 위치 · 리듬 가이드 · 목소리")
         grp_opt.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_opt = QVBoxLayout(grp_opt)
 
@@ -1421,10 +1805,38 @@ class JumpRopeTab(QWidget):
         row_bgm.addWidget(self.chk_ducking)
         row_bgm.addWidget(self.chk_bgm_split_mp3)
         l_opt.addLayout(row_bgm)
+
+        row_start = QHBoxLayout()
+        row_start.setSpacing(8)
+        row_start.addWidget(QLabel("<b>⏱️ 8박자·구령 시작 위치:</b>"))
+        self.spin_start_offset = QDoubleSpinBox()
+        self.spin_start_offset.setRange(0.0, 600.0)
+        self.spin_start_offset.setDecimals(2)
+        self.spin_start_offset.setSingleStep(0.50)
+        self.spin_start_offset.setValue(1.0)
+        self.spin_start_offset.setSuffix(" 초")
+        self.spin_start_offset.setToolTip(
+            "처음엔 BGM 리듬만 타다가 몇 초부터 구령/8박자를 시작할지 정합니다. (예: 8.0초, 16.0초)"
+        )
+        self.spin_start_offset.valueChanged.connect(lambda: self._autosave_and_refresh_summary())
+        row_start.addWidget(self.spin_start_offset)
+
+        row_start.addWidget(QLabel("<b>🗣️ 시작 전 준비 멘트:</b>"))
+        self.combo_intro_cue = QComboBox()
+        for ik, ilbl in JR_INTRO_CUE_MODES.items():
+            self.combo_intro_cue.addItem(ilbl, ik)
+        self.combo_intro_cue.currentIndexChanged.connect(lambda: self._autosave_and_refresh_summary())
+        row_start.addWidget(self.combo_intro_cue)
+
+        lbl_start_hint = QLabel("💡 인트로 리듬 후 [준비! ➔ 띠…] 자동 정렬")
+        lbl_start_hint.setStyleSheet(f"color: {'#94a3b8' if dark else '#64748b'}; font-size: 11px;")
+        row_start.addWidget(lbl_start_hint)
+        row_start.addStretch(1)
+        l_opt.addLayout(row_start)
         body_layout.addWidget(grp_opt)
 
-        # ── Collapsible Detail & AI Editor Drawer (Collapsed by default) ──
-        self.btn_toggle_detail = QPushButton("🔧 진도별 세부 편집 · AI 맞춤 구성 열기 ▼")
+        # ── Collapsible AI & Fine-Tuning Drawer (Collapsed by default) ──
+        self.btn_toggle_detail = QPushButton("🔧 AI 맞춤 구성 · 볼륨·신호음·멘트 세부 튜닝 열기 ▼")
         self.btn_toggle_detail.setCheckable(True)
         self.btn_toggle_detail.setChecked(False)
         self.btn_toggle_detail.setStyleSheet(
@@ -1475,56 +1887,7 @@ class JumpRopeTab(QWidget):
         l_ai.addLayout(ai_row)
         detail_layout.addWidget(grp_ai)
 
-        # (D-2) Progress Stage Filter + Movement Table
-        grp_tbl = QGroupBox("📝 진도별 동작 순서 · 구령 · 박자 상세 편집 (더블클릭 또는 [✏️ 수정])")
-        l_tbl = QVBoxLayout(grp_tbl)
-
-        row_filter = QHBoxLayout()
-        row_filter.addWidget(QLabel("<b>진도 단계 보기:</b>"))
-        self.combo_stage_filter = QComboBox()
-        self.combo_stage_filter.currentIndexChanged.connect(self.refresh_table_display)
-        row_filter.addWidget(self.combo_stage_filter, 1)
-        l_tbl.addLayout(row_filter)
-
-        self.table_moves = QTableWidget()
-        self.table_moves.setColumnCount(6)
-        self.table_moves.setHorizontalHeaderLabels(["선택", "진도 단계", "동작 명칭", "사범 지도 멘트", "박자·측정 방식", "편집"])
-        self.table_moves.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_moves.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_moves.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_moves.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        self.table_moves.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_moves.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
-        self.table_moves.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table_moves.setMinimumHeight(230)
-        self.table_moves.itemChanged.connect(self._on_table_item_changed)
-        l_tbl.addWidget(self.table_moves)
-
-        h_tbl_btn = QHBoxLayout()
-        btn_add = QPushButton("➕ 동작 추가")
-        btn_add.clicked.connect(self.add_custom_movement)
-        btn_del = QPushButton("➖ 삭제")
-        btn_del.clicked.connect(self.delete_selected_movement)
-        btn_up = QPushButton("▲ 위로")
-        btn_up.clicked.connect(self.move_item_up)
-        btn_down = QPushButton("▼ 아래로")
-        btn_down.clicked.connect(self.move_item_down)
-        btn_chk_all = QPushButton("전체 선택")
-        btn_chk_all.clicked.connect(lambda: self.toggle_all_checks(True))
-        btn_unchk_all = QPushButton("전체 해제")
-        btn_unchk_all.clicked.connect(lambda: self.toggle_all_checks(False))
-
-        h_tbl_btn.addWidget(btn_add)
-        h_tbl_btn.addWidget(btn_del)
-        h_tbl_btn.addWidget(btn_up)
-        h_tbl_btn.addWidget(btn_down)
-        h_tbl_btn.addStretch()
-        h_tbl_btn.addWidget(btn_chk_all)
-        h_tbl_btn.addWidget(btn_unchk_all)
-        l_tbl.addLayout(h_tbl_btn)
-        detail_layout.addWidget(grp_tbl)
-
-        # (D-3) Fine Tuning
+        # (D-2) Fine Tuning
         grp_tune = QGroupBox("🎛️ 세부 튜닝 (정밀 BPM · 볼륨 · 전환 신호음 · 시작/종료 멘트 · JSON)")
         l_tune = QVBoxLayout(grp_tune)
 
@@ -1725,6 +2088,108 @@ class JumpRopeTab(QWidget):
             self.combo_preset.blockSignals(True)
             self.combo_preset.setCurrentIndex(idx)
             self.combo_preset.blockSignals(False)
+        self._sync_quick_template_buttons("")
+
+    def _sync_quick_template_buttons(self, active_pkey: str):
+        for pk, btn in getattr(self, "_quick_tpl_buttons", {}).items():
+            btn.blockSignals(True)
+            btn.setChecked(pk == active_pkey)
+            btn.blockSignals(False)
+
+    def _on_quick_template_clicked(self, pkey: str):
+        idx = self.combo_preset.findData(pkey)
+        if idx >= 0:
+            if self.combo_preset.currentIndex() == idx:
+                self._sync_quick_template_buttons(pkey)
+            else:
+                self.combo_preset.setCurrentIndex(idx)
+
+    def _refresh_quick_add_moves(self):
+        if not hasattr(self, "combo_quick_move"):
+            return
+        cat = self.combo_quick_cat.currentData() or "all"
+        self.combo_quick_move.blockSignals(True)
+        self.combo_quick_move.clear()
+        for m in MASTER_JR_MOVEMENTS:
+            if cat != "all" and _catalog_category_for_movement(m) != cat:
+                continue
+            cad_short = JR_CADENCE_LABELS.get(m.get("cadence_type", "beat_8x4"), "").split("(")[0].strip()
+            lbl = f"{m.get('name_kr', m['id'])} [{cad_short}]" if cad_short else m.get("name_kr", m["id"])
+            self.combo_quick_move.addItem(lbl, m["id"])
+        self.combo_quick_move.blockSignals(False)
+
+    def _clone_catalog_movement(self, src_mov: Dict[str, Any], target_stage: Optional[str] = None) -> Dict[str, Any]:
+        mc = copy.deepcopy(src_mov)
+        mc["enabled"] = True
+        existing_ids = {m.get("id", "") for m in self.current_movements}
+        base_id = mc.get("id") or "jr_item"
+        if base_id in existing_ids:
+            mc["id"] = f"{base_id}_{uuid.uuid4().hex[:4]}"
+        valid_stage_ids = {s["id"] for s in self.current_stages}
+        if target_stage and target_stage in valid_stage_ids:
+            mc["stage"] = target_stage
+        elif mc.get("stage") not in valid_stage_ids:
+            cur_filter = self.combo_stage_filter.currentData() if hasattr(self, "combo_stage_filter") else "all"
+            if cur_filter and cur_filter != "all" and cur_filter in valid_stage_ids:
+                mc["stage"] = cur_filter
+            elif self.current_stages:
+                mc["stage"] = self.current_stages[min(2, len(self.current_stages) - 1)]["id"]
+        return mc
+
+    def quick_add_selected_movement(self):
+        mid = self.combo_quick_move.currentData()
+        if not mid:
+            return
+        m_dict = JumpRopeEngine.get_movement_dict()
+        src = m_dict.get(mid)
+        if not src:
+            return
+        self.save_table_changes_to_memory()
+        cloned = self._clone_catalog_movement(src)
+        self.current_movements.append(cloned)
+        self._set_preset_custom()
+        self.refresh_table_display()
+        self._autosave_state()
+        self.lbl_status.setText(f"➕ '{cloned.get('name_kr', '')}' 종목이 적용 목록에 추가되었습니다.")
+
+    def open_catalog_multi_add(self):
+        self.save_table_changes_to_memory()
+        dlg = JumpRopeCatalogDialog(
+            single_select=False,
+            current_lang=self.get_current_lang(),
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            chosen = dlg.get_selected_movements()
+            if not chosen:
+                return
+            for src in chosen:
+                self.current_movements.append(self._clone_catalog_movement(src))
+            self._set_preset_custom()
+            self.refresh_table_display()
+            self._autosave_state()
+            self.lbl_status.setText(f"📋 종목 도감에서 {len(chosen)}개 종목을 추가했습니다!")
+
+    def swap_movement_at_index(self, mov_idx: int):
+        if not (0 <= mov_idx < len(self.current_movements)):
+            return
+        self.save_table_changes_to_memory()
+        dlg = JumpRopeCatalogDialog(
+            single_select=True,
+            current_lang=self.get_current_lang(),
+            parent=self,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            chosen = dlg.get_selected_movements()
+            if not chosen:
+                return
+            orig_stage = self.current_movements[mov_idx].get("stage")
+            swapped = self._clone_catalog_movement(chosen[0], target_stage=orig_stage)
+            self.current_movements[mov_idx] = swapped
+            self._set_preset_custom()
+            self.refresh_table_display()
+            self._autosave_state()
+            self.lbl_status.setText(f"🔄 '{swapped.get('name_kr', '')}' 종목으로 바로 교체했습니다!")
 
     # ------------------------------------------------------------------
     # Preset & Language Handlers
@@ -1819,6 +2284,11 @@ class JumpRopeTab(QWidget):
             self.txt_start_cue.setText(pdata["start_cue"])
         if "end_cue" in pdata:
             self.txt_end_cue.setText(pdata["end_cue"])
+        if hasattr(self, "spin_start_offset"):
+            self.spin_start_offset.blockSignals(True)
+            self.spin_start_offset.setValue(0.0 if self._preset_full_bgm_mode else 1.0)
+            self.spin_start_offset.blockSignals(False)
+        self._sync_quick_template_buttons(pkey)
 
     def on_language_changed(self):
         self._update_lang_sample_label()
@@ -1914,9 +2384,9 @@ class JumpRopeTab(QWidget):
     def _on_toggle_detail(self, checked: bool):
         self.detail_panel.setVisible(checked)
         self.btn_toggle_detail.setText(
-            "🔧 진도별 세부 편집 · AI 맞춤 구성 접기 ▲"
+            "🔧 AI 맞춤 구성 · 볼륨·신호음·멘트 세부 튜닝 접기 ▲"
             if checked
-            else "🔧 진도별 세부 편집 · AI 맞춤 구성 열기 ▼"
+            else "🔧 AI 맞춤 구성 · 볼륨·신호음·멘트 세부 튜닝 열기 ▼"
         )
 
     # ------------------------------------------------------------------
@@ -2087,9 +2557,25 @@ class JumpRopeTab(QWidget):
     # ------------------------------------------------------------------
     def _visible_movement_indices(self) -> List[int]:
         f_stage = self.combo_stage_filter.currentData() if hasattr(self, "combo_stage_filter") else "all"
-        if not f_stage or f_stage == "all":
-            return list(range(len(self.current_movements)))
-        return [i for i, m in enumerate(self.current_movements) if m.get("stage") == f_stage]
+        only_en = bool(getattr(self, "chk_only_enabled", None) and self.chk_only_enabled.isChecked())
+        out: List[int] = []
+        for i, m in enumerate(self.current_movements):
+            if only_en and not m.get("enabled", True):
+                continue
+            if f_stage and f_stage != "all" and m.get("stage") != f_stage:
+                continue
+            out.append(i)
+        return out
+
+    def _on_table_cell_double_clicked(self, row: int, col: int):
+        if col != 2:
+            return
+        chk = self.table_moves.item(row, 0)
+        if not chk:
+            return
+        mov_idx = chk.data(Qt.ItemDataRole.UserRole)
+        if mov_idx is not None:
+            self.swap_movement_at_index(mov_idx)
 
     def refresh_table_display(self):
         self._updating_ui = True
@@ -2102,6 +2588,9 @@ class JumpRopeTab(QWidget):
             mode = self.combo_coaching_mode.currentData() or "detailed"
             stage_title_map = {s["id"]: s.get("title", s["id"]) for s in self.current_stages}
             visible_indices = self._visible_movement_indices()
+            enabled_total = sum(1 for m in self.current_movements if m.get("enabled", True))
+            if hasattr(self, "lbl_active_count"):
+                self.lbl_active_count.setText(f"적용 {enabled_total}종목")
 
             for row_idx, mov_idx in enumerate(visible_indices):
                 mov = self.current_movements[mov_idx]
@@ -2116,14 +2605,20 @@ class JumpRopeTab(QWidget):
                 self.table_moves.setItem(row_idx, 0, chk_item)
 
                 st_title = stage_title_map.get(mov.get("stage", ""), mov.get("stage", ""))
-                st_item = QTableWidgetItem(st_title)
+                st_item = QTableWidgetItem(f"{row_idx + 1}. {st_title}")
                 st_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
                 self.table_moves.setItem(row_idx, 1, st_item)
 
                 name_txt, cue_txt = JumpRopeEngine.get_movement_text(
                     mov, lang, mode, lang_order=self.get_current_lang_order()
                 )
-                self.table_moves.setItem(row_idx, 2, QTableWidgetItem(name_txt))
+                name_item = QTableWidgetItem(name_txt)
+                name_item.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+                name_item.setToolTip("더블클릭하거나 오른쪽 [🔄] 버튼으로 다른 줄넘기 종목으로 바로 교체합니다.")
+                nf = name_item.font()
+                nf.setBold(True)
+                name_item.setFont(nf)
+                self.table_moves.setItem(row_idx, 2, name_item)
                 self.table_moves.setItem(row_idx, 3, QTableWidgetItem(cue_txt))
 
                 cad_combo = QComboBox()
@@ -2139,25 +2634,49 @@ class JumpRopeTab(QWidget):
                 act_widget = QWidget()
                 act_layout = QHBoxLayout(act_widget)
                 act_layout.setContentsMargins(2, 0, 2, 0)
-                act_layout.setSpacing(4)
+                act_layout.setSpacing(2)
+
+                btn_up_r = QPushButton("▲")
+                btn_up_r.setFixedWidth(22)
+                btn_up_r.setToolTip("순서 한 칸 위로")
+                btn_up_r.clicked.connect(lambda _, r=row_idx: self.move_row_up(r))
+
+                btn_dn_r = QPushButton("▼")
+                btn_dn_r.setFixedWidth(22)
+                btn_dn_r.setToolTip("순서 한 칸 아래로")
+                btn_dn_r.clicked.connect(lambda _, r=row_idx: self.move_row_down(r))
+
+                btn_swap = QPushButton("🔄")
+                btn_swap.setFixedWidth(26)
+                btn_swap.setToolTip("종목 도감에서 다른 종목으로 바로 교체")
+                btn_swap.setStyleSheet(
+                    "padding: 2px 3px; border-radius: 4px; background-color: #ecfdf5; "
+                    "color: #047857; border: 1px solid #6ee7b7; font-weight: bold;"
+                )
+                btn_swap.clicked.connect(lambda _, m_i=mov_idx: self.swap_movement_at_index(m_i))
 
                 btn_play = QPushButton("▶")
-                btn_play.setFixedWidth(28)
+                btn_play.setFixedWidth(24)
                 btn_play.setToolTip("이 동작만 미리듣기")
                 btn_play.setStyleSheet(
-                    "padding: 3px 4px; border-radius: 4px; background-color: #eff6ff; "
+                    "padding: 2px 3px; border-radius: 4px; background-color: #eff6ff; "
                     "color: #1d4ed8; border: 1px solid #93c5fd; font-weight: bold;"
                 )
                 btn_play.clicked.connect(lambda _, m_i=mov_idx: self.preview_single_movement(m_i))
 
-                btn_edit = QPushButton("✏️ 수정")
+                btn_edit = QPushButton("✏️")
+                btn_edit.setFixedWidth(26)
+                btn_edit.setToolTip("이 동작의 한글·영어 멘트 상세 미세조정")
                 btn_edit.setStyleSheet(
-                    "padding: 3px 8px; border-radius: 4px; background-color: #334155; color: #f8fafc; border: 1px solid #64748b;"
+                    "padding: 2px 3px; border-radius: 4px; background-color: #334155; color: #f8fafc; border: 1px solid #64748b;"
                     if _is_dark_theme()
-                    else "padding: 3px 8px; border-radius: 4px; background-color: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1;"
+                    else "padding: 2px 3px; border-radius: 4px; background-color: #f1f5f9; color: #0f172a; border: 1px solid #cbd5e1;"
                 )
                 btn_edit.clicked.connect(lambda _, m_i=mov_idx: self.edit_movement_at_index(m_i))
 
+                act_layout.addWidget(btn_up_r)
+                act_layout.addWidget(btn_dn_r)
+                act_layout.addWidget(btn_swap)
                 act_layout.addWidget(btn_play)
                 act_layout.addWidget(btn_edit)
                 self.table_moves.setCellWidget(row_idx, 5, act_widget)
@@ -2168,12 +2687,15 @@ class JumpRopeTab(QWidget):
             self._updating_ui = False
         self._update_summary_label()
 
-    def _on_table_item_changed(self, _item: QTableWidgetItem):
+    def _on_table_item_changed(self, item: QTableWidgetItem):
         if self._updating_ui:
             return
         self.save_table_changes_to_memory()
         self._set_preset_custom()
-        self._update_summary_label()
+        if item.column() == 0 and getattr(self, "chk_only_enabled", None) and self.chk_only_enabled.isChecked():
+            self.refresh_table_display()
+        else:
+            self._update_summary_label()
         self._autosave_state()
 
     def _on_row_cadence_changed(self, mov_idx: int, combo: QComboBox):
@@ -2196,22 +2718,7 @@ class JumpRopeTab(QWidget):
                 continue
             mov = self.current_movements[mov_idx]
             mov["enabled"] = chk_item.checkState() == Qt.CheckState.Checked
-            name_item = self.table_moves.item(row, 2)
             cue_item = self.table_moves.item(row, 3)
-            if name_item:
-                txt_n = name_item.text().strip()
-                if txt_n:
-                    if lang in ENGLISH_ONLY_LANGS:
-                        mov["name_en"] = txt_n
-                    else:
-                        m_pair = re.match(r"^(.*?)\s*\(([^)]+)\)\s*$", txt_n)
-                        if m_pair:
-                            if m_pair.group(1).strip():
-                                mov["name_kr"] = m_pair.group(1).strip()
-                            if m_pair.group(2).strip():
-                                mov["name_en"] = m_pair.group(2).strip()
-                        else:
-                            mov["name_kr"] = txt_n
             if cue_item:
                 key_prefix = "instruction" if mode == "detailed" else "short_cue"
                 mov[f"{key_prefix}_{lang}"] = cue_item.text().strip()
@@ -2296,9 +2803,8 @@ class JumpRopeTab(QWidget):
         self.refresh_table_display()
         self._autosave_state()
 
-    def move_item_up(self):
-        row = self.table_moves.currentRow()
-        if row <= 0:
+    def move_row_up(self, row: int):
+        if row <= 0 or row >= self.table_moves.rowCount():
             return
         idx_a = self.table_moves.item(row - 1, 0).data(Qt.ItemDataRole.UserRole)
         idx_b = self.table_moves.item(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -2312,8 +2818,7 @@ class JumpRopeTab(QWidget):
         self.table_moves.selectRow(row - 1)
         self._autosave_state()
 
-    def move_item_down(self):
-        row = self.table_moves.currentRow()
+    def move_row_down(self, row: int):
         if row < 0 or row >= self.table_moves.rowCount() - 1:
             return
         idx_a = self.table_moves.item(row, 0).data(Qt.ItemDataRole.UserRole)
@@ -2327,6 +2832,12 @@ class JumpRopeTab(QWidget):
         self.refresh_table_display()
         self.table_moves.selectRow(row + 1)
         self._autosave_state()
+
+    def move_item_up(self):
+        self.move_row_up(self.table_moves.currentRow())
+
+    def move_item_down(self):
+        self.move_row_down(self.table_moves.currentRow())
 
     def toggle_all_checks(self, checked: bool):
         self._updating_ui = True
@@ -2370,6 +2881,8 @@ class JumpRopeTab(QWidget):
                 "bgm_fill_to_end": self.chk_bgm_fill_end.isChecked() and bool(self.bgm_paths),
                 "bgm_total_duration_sec": self._bgm_total_duration_sec,
                 "bgm_first_beat_sec": self._bgm_first_beat_sec,
+                "start_offset_sec": self.spin_start_offset.value() if hasattr(self, "spin_start_offset") else 1.0,
+                "intro_cue_mode": (self.combo_intro_cue.currentData() or "ready") if hasattr(self, "combo_intro_cue") else "ready",
                 "start_cue": compose_hangul_jamo(self.txt_start_cue.text().strip()),
                 "end_cue": compose_hangul_jamo(self.txt_end_cue.text().strip()),
                 "stages": self.current_stages,
@@ -2419,6 +2932,15 @@ class JumpRopeTab(QWidget):
         first_beat = float(info.get("first_beat_sec", 0.0) or 0.0)
         dur_val = float(info.get("duration_sec", 0.0) or 0.0)
         self._bgm_first_beat_sec = first_beat
+        if (
+            self._preset_full_bgm_mode
+            and hasattr(self, "spin_start_offset")
+            and self.spin_start_offset.value() < 0.05
+            and first_beat > 0.0
+        ):
+            self.spin_start_offset.blockSignals(True)
+            self.spin_start_offset.setValue(round(first_beat, 2))
+            self.spin_start_offset.blockSignals(False)
         if dur_val > 0.0 and self._bgm_total_duration_sec <= 0.0:
             self._bgm_total_duration_sec = round(dur_val, 2)
         if bpm_val is not None:
@@ -2488,6 +3010,8 @@ class JumpRopeTab(QWidget):
             "bgm_fill_to_end": self.chk_bgm_fill_end.isChecked(),
             "bgm_full_8beat_mode": self._preset_full_bgm_mode,
             "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
+            "start_offset_sec": self.spin_start_offset.value() if hasattr(self, "spin_start_offset") else 1.0,
+            "intro_cue_mode": (self.combo_intro_cue.currentData() or "ready") if hasattr(self, "combo_intro_cue") else "ready",
             "start_cue": self.txt_start_cue.text().strip(),
             "end_cue": self.txt_end_cue.text().strip(),
             "stages": copy.deepcopy(self.current_stages),
@@ -2670,6 +3194,14 @@ class JumpRopeTab(QWidget):
             self._preset_full_bgm_mode = bool(data.get("bgm_full_8beat_mode", False))
             if "bgm_on_split_mp3" in data:
                 self.chk_bgm_split_mp3.setChecked(bool(data["bgm_on_split_mp3"]))
+            if "start_offset_sec" in data and hasattr(self, "spin_start_offset"):
+                self.spin_start_offset.blockSignals(True)
+                self.spin_start_offset.setValue(max(0.0, float(data["start_offset_sec"])))
+                self.spin_start_offset.blockSignals(False)
+            if "intro_cue_mode" in data and hasattr(self, "combo_intro_cue"):
+                ic_idx = self.combo_intro_cue.findData(data["intro_cue_mode"])
+                if ic_idx >= 0:
+                    self.combo_intro_cue.setCurrentIndex(ic_idx)
             if "start_cue" in data:
                 self.txt_start_cue.setText(data["start_cue"])
             if "end_cue" in data:
@@ -2744,6 +3276,8 @@ class JumpRopeTab(QWidget):
             "bgm_full_8beat_mode": self._preset_full_bgm_mode,
             "bgm_total_duration_sec": self._bgm_total_duration_sec,
             "bgm_first_beat_sec": self._bgm_first_beat_sec,
+            "start_offset_sec": self.spin_start_offset.value() if hasattr(self, "spin_start_offset") else 1.0,
+            "intro_cue_mode": (self.combo_intro_cue.currentData() or "ready") if hasattr(self, "combo_intro_cue") else "ready",
             "bgm_on_split_mp3": self.chk_bgm_split_mp3.isChecked(),
             "duck_db": -12.0,
             "include_start_end": include_start_end,

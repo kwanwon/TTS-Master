@@ -10,7 +10,7 @@ from typing import Optional
 from PyQt6.QtWidgets import (
     QGraphicsView, QGraphicsScene, QGraphicsRectItem, QGraphicsSimpleTextItem,
     QGraphicsItem, QMenu, QListWidget, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QPushButton, QSlider, QFrame
+    QLabel, QPushButton, QSlider, QFrame, QApplication
 )
 from PyQt6.QtCore import Qt, pyqtSignal, QMimeData, QThread, QRectF, QPointF
 from PyQt6.QtGui import (
@@ -27,14 +27,14 @@ TRACK_NAMES = [
     "트랙 1 (BGM)",
     "트랙 2 (신호음)",
     "트랙 3 (단계·안내)",
-    "트랙 4 (누적 숫자)",
+    "트랙 4 (구령·박자)",
     "트랙 5 (보조 트랙)",
 ]
 TRACK_SHORT_NAMES = [
     "T1 BGM",
     "T2 신호음",
     "T3 단계·안내",
-    "T4 누적숫자",
+    "T4 구령·박자",
     "T5 보조",
 ]
 DEFAULT_MIN_DURATION = 600       # 기본 최소 10분 확보
@@ -305,16 +305,7 @@ class AudioClipItem(QGraphicsRectItem):
             or (self.source_start_sec + self.duration_sec) < (self.source_duration_sec - 0.02)
         )
 
-    def _update_geometry(self):
-        self.prepareGeometryChange()
-        width_px = max(self.duration_sec * self.pps, 14.0)
-        height_px = TRACK_HEIGHT - 10
-        self.setRect(0, 0, width_px, height_px)
-
-        x_pos = self.time_sec * self.pps
-        self.y_pos = self.track_idx * TRACK_HEIGHT + RULER_HEIGHT + 5
-        self.setPos(x_pos, self.y_pos)
-
+    def _refresh_tooltip(self):
         trim_note = " (편집됨)" if self.is_trimmed() else ""
         fade_note = ""
         if self.fade_in_sec > 0.01 or self.fade_out_sec > 0.01:
@@ -325,6 +316,19 @@ class AudioClipItem(QGraphicsRectItem):
             f"원본 구간: {self.source_start_sec:.2f}s ~ {self.source_start_sec + self.duration_sec:.2f}s | 볼륨: {self.vol_db:+.1f}dB"
             f"{fade_note}"
         )
+
+    def _update_geometry(self, update_tooltip: bool = True):
+        self.prepareGeometryChange()
+        width_px = max(self.duration_sec * self.pps, 14.0)
+        height_px = TRACK_HEIGHT - 10
+        self.setRect(0, 0, width_px, height_px)
+
+        x_pos = self.time_sec * self.pps
+        self.y_pos = self.track_idx * TRACK_HEIGHT + RULER_HEIGHT + 5
+        self.setPos(x_pos, self.y_pos)
+
+        if update_tooltip:
+            self._refresh_tooltip()
         self.update()
 
     def rescale(self, new_pps: float):
@@ -606,7 +610,7 @@ class AudioClipItem(QGraphicsRectItem):
             self.duration_sec = self._orig_duration - delta
             self.fade_in_sec = min(self.fade_in_sec, self.duration_sec)
             self.fade_out_sec = min(self.fade_out_sec, self.duration_sec)
-            self._update_geometry()
+            self._update_geometry(update_tooltip=False)
             view.show_snap_guide(snap_ref)
 
         elif self._drag_mode == "trim_right":
@@ -619,32 +623,45 @@ class AudioClipItem(QGraphicsRectItem):
             self.duration_sec = new_dur
             self.fade_in_sec = min(self.fade_in_sec, self.duration_sec)
             self.fade_out_sec = min(self.fade_out_sec, self.duration_sec)
-            self._update_geometry()
+            self._update_geometry(update_tooltip=False)
             view.show_snap_guide(snap_ref)
 
         elif self._drag_mode == "move":
-            dragged_orig_t = self._orig_time
-            cand_start = max(0.0, dragged_orig_t + dx_sec)
-            snap_ref = None
-            if use_snap:
-                moved_set = {it for it, _, _ in self._drag_items}
-                snapped_start, ref_s = view.snap_time(cand_start, exclude_items=moved_set)
-                snapped_end, ref_e = view.snap_time(cand_start + self.duration_sec, exclude_items=moved_set)
-                if ref_s is not None and (ref_e is None or abs(snapped_start - cand_start) <= abs((snapped_end - self.duration_sec) - cand_start)):
-                    cand_start = snapped_start
-                    snap_ref = ref_s
-                elif ref_e is not None:
-                    cand_start = max(0.0, snapped_end - self.duration_sec)
-                    snap_ref = ref_e
-                else:
-                    cand_start = snapped_start
-            dx_final = cand_start - dragged_orig_t
             min_orig_t = min(ot for _, ot, _ in self._drag_items)
+            snap_ref = None
+            if len(self._drag_items) > 1:
+                cand_group_start = max(0.0, min_orig_t + dx_sec)
+                if use_snap:
+                    moved_set = {it for it, _, _ in self._drag_items}
+                    snapped_start, ref_s = view.snap_time(cand_group_start, exclude_items=moved_set)
+                    cand_group_start = snapped_start
+                    snap_ref = ref_s
+                dx_final = cand_group_start - min_orig_t
+            else:
+                dragged_orig_t = self._orig_time
+                cand_start = max(0.0, dragged_orig_t + dx_sec)
+                if use_snap:
+                    moved_set = {it for it, _, _ in self._drag_items}
+                    snapped_start, ref_s = view.snap_time(cand_start, exclude_items=moved_set)
+                    snapped_end, ref_e = view.snap_time(cand_start + self.duration_sec, exclude_items=moved_set)
+                    if ref_s is not None and (ref_e is None or abs(snapped_start - cand_start) <= abs((snapped_end - self.duration_sec) - cand_start)):
+                        cand_start = snapped_start
+                        snap_ref = ref_s
+                    elif ref_e is not None:
+                        cand_start = max(0.0, snapped_end - self.duration_sec)
+                        snap_ref = ref_e
+                    else:
+                        cand_start = snapped_start
+                dx_final = cand_start - dragged_orig_t
+
             if min_orig_t + dx_final < 0.0:
                 dx_final = -min_orig_t
 
             dy_px = event.scenePos().y() - self._press_scene_pos.y()
-            dy_tracks = int(round(dy_px / TRACK_HEIGHT))
+            if len(self._drag_items) > 3 and abs(dy_px) < TRACK_HEIGHT * 0.75:
+                dy_tracks = 0
+            else:
+                dy_tracks = int(round(dy_px / TRACK_HEIGHT))
             min_orig_tr = min(otr for _, _, otr in self._drag_items)
             max_orig_tr = max(otr for _, _, otr in self._drag_items)
             dy_tracks = max(-min_orig_tr, min(NUM_TRACKS - 1 - max_orig_tr, dy_tracks))
@@ -652,7 +669,7 @@ class AudioClipItem(QGraphicsRectItem):
             for it, ot, otr in self._drag_items:
                 it.time_sec = max(0.0, ot + dx_final)
                 it.track_idx = otr + dy_tracks
-                it._update_geometry()
+                it._update_geometry(update_tooltip=False)
             view.show_snap_guide(snap_ref)
 
         view.selectionInfoChanged.emit()
@@ -663,6 +680,11 @@ class AudioClipItem(QGraphicsRectItem):
         if self._drag_mode and view is not None:
             view.hide_snap_guide()
             if self._drag_moved:
+                if self._drag_mode == "move":
+                    for it, _, _ in self._drag_items:
+                        it._refresh_tooltip()
+                else:
+                    self._refresh_tooltip()
                 view.commit_drag_snapshot()
                 view._ensure_duration_for_clips()
                 view.timelineChanged.emit()
@@ -683,13 +705,15 @@ class AudioClipItem(QGraphicsRectItem):
 
 
 class TrackHeaderPanel(QWidget):
-    """Fixed left panel displaying live playhead timestamp + per-track Mute/Solo/Volume controls."""
+    """Fixed left panel displaying live playhead timestamp + per-track Select/Start/Mute/Solo/Volume controls."""
     mixSettingsChanged = pyqtSignal()
     trackClearRequested = pyqtSignal(int)
+    trackSelectAllRequested = pyqtSignal(int, bool)
+    trackSetStartRequested = pyqtSignal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedWidth(192)
+        self.setFixedWidth(236)
         self.setStyleSheet("background-color: #0f172a; border-right: 1px solid #334155;")
 
         layout = QVBoxLayout(self)
@@ -741,11 +765,54 @@ class TrackHeaderPanel(QWidget):
 
             top_r = QHBoxLayout()
             top_r.setContentsMargins(0, 0, 0, 0)
-            top_r.setSpacing(4)
+            top_r.setSpacing(3)
             title = QLabel(TRACK_SHORT_NAMES[idx] if idx < len(TRACK_SHORT_NAMES) else f"T{idx + 1}")
             title.setStyleSheet("color: #f1f5f9; font-size: 11px; font-weight: bold; border: none;")
+
+            btn_sel_all = QPushButton("전체")
+            btn_sel_all.setFixedHeight(18)
+            btn_sel_all.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn_sel_all.setToolTip(
+                f"📌 {TRACK_NAMES[idx]} 클립 전체 선택\n"
+                "선택 후 아무 클립이나 좌우로 드래그하면 트랙 통째로 이동합니다.\n"
+                "(Ctrl/Shift 누르고 클릭하면 다른 트랙도 함께 선택)"
+            )
+            btn_sel_all.setStyleSheet(
+                "QPushButton { background-color: #1e293b; color: #cbd5e1; border: 1px solid #334155;"
+                " border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 5px; }"
+                "QPushButton:hover { background-color: #2563eb; color: white; border-color: #60a5fa; }"
+            )
+            btn_sel_all.clicked.connect(
+                lambda _=False, t=idx: self.trackSelectAllRequested.emit(
+                    t,
+                    bool(
+                        QApplication.keyboardModifiers()
+                        & (
+                            Qt.KeyboardModifier.ControlModifier
+                            | Qt.KeyboardModifier.MetaModifier
+                            | Qt.KeyboardModifier.ShiftModifier
+                        )
+                    ),
+                )
+            )
+
+            btn_set_start = QPushButton("⏱시작")
+            btn_set_start.setFixedHeight(18)
+            btn_set_start.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            btn_set_start.setToolTip(
+                f"⏱️ {TRACK_NAMES[idx]} 시작 위치 정하기\n"
+                "이 트랙 전체의 시작 시간(초)을 입력하거나 빨간선 위치로 한 번에 옮깁니다."
+            )
+            btn_set_start.setStyleSheet(
+                "QPushButton { background-color: #1e293b; color: #99f6e4; border: 1px solid #334155;"
+                " border-radius: 3px; font-size: 10px; font-weight: bold; padding: 0px 5px; }"
+                "QPushButton:hover { background-color: #0d9488; color: white; border-color: #2dd4bf; }"
+            )
+            btn_set_start.clicked.connect(lambda _=False, t=idx: self.trackSetStartRequested.emit(t))
+
             btn_clr = QPushButton("✕")
             btn_clr.setFixedSize(16, 16)
+            btn_clr.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             btn_clr.setToolTip(f"{TRACK_NAMES[idx]} 클립 전체 비우기")
             btn_clr.setStyleSheet(
                 "QPushButton { background: transparent; color: #64748b; border: none; font-size: 10px; font-weight: bold; }"
@@ -753,6 +820,8 @@ class TrackHeaderPanel(QWidget):
             )
             btn_clr.clicked.connect(lambda _=False, t=idx: self.trackClearRequested.emit(t))
             top_r.addWidget(title, stretch=1)
+            top_r.addWidget(btn_sel_all)
+            top_r.addWidget(btn_set_start)
             top_r.addWidget(btn_clr)
             inner.addLayout(top_r)
 
@@ -850,6 +919,9 @@ class DAWTimeline(QGraphicsView):
     toolModeChanged = pyqtSignal(str)
     zoomChanged = pyqtSignal(int)
     bgmEightBeatRequested = pyqtSignal(object)                 # item or None
+    trackSelectAllRequested = pyqtSignal(int, bool)            # track_idx, additive
+    trackSetStartRequested = pyqtSignal(int)                   # track_idx
+    trackMoveToPlayheadRequested = pyqtSignal(int)             # track_idx
 
     MAX_HISTORY = 50
 
@@ -933,6 +1005,71 @@ class DAWTimeline(QGraphicsView):
 
     def all_clips(self) -> list[AudioClipItem]:
         return [it for it in self._scene.items() if isinstance(it, AudioClipItem)]
+
+    def clips_on_track(self, track_idx: int) -> list[AudioClipItem]:
+        return sorted(
+            [c for c in self.all_clips() if c.track_idx == int(track_idx)],
+            key=lambda c: c.time_sec,
+        )
+
+    def select_track_clips(self, track_idx: int, additive: bool = False) -> list[AudioClipItem]:
+        clips = self.clips_on_track(track_idx)
+        if not additive:
+            self._scene.clearSelection()
+        for c in clips:
+            c.setSelected(True)
+        self.selectionInfoChanged.emit()
+        return clips
+
+    def select_track_clips_from(self, clip: AudioClipItem) -> list[AudioClipItem]:
+        clips = [
+            c for c in self.clips_on_track(clip.track_idx)
+            if c.time_sec >= (clip.time_sec - 1e-4)
+        ]
+        self._scene.clearSelection()
+        for c in clips:
+            c.setSelected(True)
+        self.selectionInfoChanged.emit()
+        return clips
+
+    def shift_clips_to_start(
+        self,
+        clips: list[AudioClipItem],
+        target_start_sec: float,
+        push_undo: bool = True,
+    ) -> float:
+        valid = [c for c in clips if isinstance(c, AudioClipItem) and c.scene() is self._scene]
+        if not valid:
+            return 0.0
+        min_t = min(c.time_sec for c in valid)
+        target = max(0.0, float(target_start_sec))
+        delta = target - min_t
+        return self.shift_clips_by_delta(valid, delta, push_undo=push_undo)
+
+    def shift_clips_by_delta(
+        self,
+        clips: list[AudioClipItem],
+        delta_sec: float,
+        push_undo: bool = True,
+    ) -> float:
+        valid = [c for c in clips if isinstance(c, AudioClipItem) and c.scene() is self._scene]
+        if not valid:
+            return 0.0
+        min_t = min(c.time_sec for c in valid)
+        delta = float(delta_sec)
+        if min_t + delta < 0.0:
+            delta = -min_t
+        if abs(delta) < 1e-6:
+            return 0.0
+        if push_undo:
+            self.push_undo_state()
+        for c in valid:
+            c.time_sec = max(0.0, round(c.time_sec + delta, 4))
+            c._update_geometry(update_tooltip=True)
+        self._ensure_duration_for_clips()
+        self.timelineChanged.emit()
+        self.selectionInfoChanged.emit()
+        return delta
 
     # ── Undo / Redo 스냅샷 ──────────────────────────────────
     def capture_state(self) -> list[dict]:
@@ -1723,6 +1860,13 @@ class DAWTimeline(QGraphicsView):
             act_bgm_8beat = menu.addAction("🥁 이 브금 속도에 맞춰 끝까지 8박자 구령 넣기")
 
             menu.addSeparator()
+            tr_label = TRACK_SHORT_NAMES[item.track_idx] if item.track_idx < len(TRACK_SHORT_NAMES) else f"T{item.track_idx + 1}"
+            act_sel_track = menu.addAction(f"📌 이 트랙 전체 선택 ({tr_label})")
+            act_sel_after = menu.addAction("➡️ 이 클립부터 뒤쪽 전체 선택 (같은 트랙)")
+            act_track_start = menu.addAction(f"⏱️ {tr_label} 시작 위치 정하기...")
+            act_track_to_ph = menu.addAction(f"📍 {tr_label} 전체를 빨간선({self._fmt_sec(self.playhead_time)})으로 이동")
+
+            menu.addSeparator()
             act_align_zero = menu.addAction("⏮️ 0초로 당기기")
             act_restore = menu.addAction("↩️ 잘린 원본 길이 복원")
             act_restore.setEnabled(item.is_trimmed())
@@ -1752,6 +1896,14 @@ class DAWTimeline(QGraphicsView):
                 self.clipFadeRequested.emit(item, "clear")
             elif action == act_bgm_8beat:
                 self.bgmEightBeatRequested.emit(item)
+            elif action == act_sel_track:
+                self.trackSelectAllRequested.emit(item.track_idx, False)
+            elif action == act_sel_after:
+                self.select_track_clips_from(item)
+            elif action == act_track_start:
+                self.trackSetStartRequested.emit(item.track_idx)
+            elif action == act_track_to_ph:
+                self.trackMoveToPlayheadRequested.emit(item.track_idx)
             elif action == act_align_zero:
                 self.alignToZeroRequested.emit(True)
             elif action == act_restore:
@@ -1767,9 +1919,18 @@ class DAWTimeline(QGraphicsView):
         else:
             track_idx = int((scene_pos.y() - RULER_HEIGHT) / TRACK_HEIGHT)
             track_idx = max(0, min(NUM_TRACKS - 1, track_idx))
+            tr_label = TRACK_SHORT_NAMES[track_idx] if track_idx < len(TRACK_SHORT_NAMES) else f"T{track_idx + 1}"
+            has_tr_clips = len(self.clips_on_track(track_idx)) > 0
 
             act_move_ph = menu.addAction(f"📍 빨간선 여기로 이동 ({self._fmt_sec(click_time)})")
             act_paste = menu.addAction("📋 여기에 붙여넣기 (Ctrl+V)")
+            menu.addSeparator()
+            act_sel_track = menu.addAction(f"📌 이 트랙 전체 선택 ({tr_label})")
+            act_sel_track.setEnabled(has_tr_clips)
+            act_track_start = menu.addAction(f"⏱️ {tr_label} 시작 위치 정하기...")
+            act_track_start.setEnabled(has_tr_clips)
+            act_track_to_ph = menu.addAction(f"📍 {tr_label} 전체를 빨간선({self._fmt_sec(self.playhead_time)})으로 이동")
+            act_track_to_ph.setEnabled(has_tr_clips)
             menu.addSeparator()
             act_align_all = menu.addAction("⏮️ 전체 클립 앞 빈 공간 없애기 (0초로 정렬)")
             act_align_all.setEnabled(len(self.all_clips()) > 0)
@@ -1782,6 +1943,12 @@ class DAWTimeline(QGraphicsView):
                 self.playheadSeek.emit(click_time, True)
             elif action == act_paste:
                 self.pasteRequested.emit(click_time, track_idx)
+            elif action == act_sel_track:
+                self.trackSelectAllRequested.emit(track_idx, False)
+            elif action == act_track_start:
+                self.trackSetStartRequested.emit(track_idx)
+            elif action == act_track_to_ph:
+                self.trackMoveToPlayheadRequested.emit(track_idx)
             elif action == act_align_all:
                 self.alignToZeroRequested.emit(False)
 

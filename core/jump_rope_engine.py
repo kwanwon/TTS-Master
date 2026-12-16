@@ -135,6 +135,13 @@ JR_COUNT_STYLES: Dict[str, str] = {
     "beat_only": "🎶 구령 없이 리듬 비트만 (음악 집중)",
 }
 
+JR_INTRO_CUE_MODES: Dict[str, str] = {
+    "ready": "🗣️ 준비! / Ready! (시작 2박자 전 · 추천)",
+    "ready_go": "🗣️ 준비, 시작! / Ready, go! (시작 2박자 전)",
+    "count_5678": "🔢 5, 6, 7, 8! (시작 4박자 전 예비구령)",
+    "none": "🔇 예비 멘트 없음 (바로 8박자 시작)",
+}
+
 JR_RECOVERY_MODES: Dict[str, str] = {
     "guide": "🗣️ 줄 내려놓고 호흡·종아리 털기 유도 (추천)",
     "delay_short": "⏱ 짧은 숨고르기 (3초)",
@@ -2001,17 +2008,37 @@ class JumpRopeEngine:
         stage_folder: str = "01_BGM_8박자",
         movement_id: str = "jr_bgm_full",
         movement_name: str = "BGM 8박자 카운트",
+        intro_cue_mode: str = "auto",
     ) -> Tuple[List[Dict[str, Any]], float]:
         """Generates continuous BPM-locked 8-beat counting events from first_beat_sec to the very end of total_duration_sec."""
         lg = normalize_lang_code(lang)
         use_en = lg in ("en_2", "en_3") or lg in ENGLISH_ONLY_LANGS
         bpm_eff = max(70, min(180, int(bpm or 120)))
         beat_sec = 60.0 / bpm_eff
-        t = max(0.0, float(first_beat_sec or 0.0))
-        end_limit = max(t + 4.0 * beat_sec, float(total_duration_sec or 60.0) - 0.15)
+        beat1_start = max(0.0, float(first_beat_sec or 0.0))
+        t = beat1_start
+        end_limit = max(beat1_start + 4.0 * beat_sec, float(total_duration_sec or 60.0) - 0.15)
         evs: List[Dict[str, Any]] = []
 
-        def _push(ev_type: str, text: str, n_beats: int, signal_tone: str = ""):
+        if intro_cue_mode == "auto":
+            eff_intro = (
+                "none"
+                if (not use_pre_cue or count_style in ("signal_beep", "signal_bar"))
+                else "count_5678"
+            )
+        elif intro_cue_mode in JR_INTRO_CUE_MODES:
+            eff_intro = intro_cue_mode
+        else:
+            eff_intro = "none"
+
+        def _push(
+            ev_type: str,
+            text: str,
+            n_beats: int,
+            signal_tone: str = "",
+            track: int = 3,
+            beat_active: bool = True,
+        ):
             nonlocal t
             slot = round(n_beats * beat_sec, 4)
             if ev_type == "beat_hold":
@@ -2025,12 +2052,12 @@ class JumpRopeEngine:
                 "type": ev_type,
                 "text": text,
                 "sound_file": "",
-                "track": 3,
+                "track": track,
                 "duration": dur,
                 "min_step_sec": slot,
                 "grid_locked": True,
                 "grid_slot_sec": slot,
-                "beat_active": True,
+                "beat_active": beat_active,
                 "force_en": use_en,
                 "bpm": bpm_eff,
                 "stage": stage,
@@ -2043,15 +2070,48 @@ class JumpRopeEngine:
             evs.append(ev_d)
             t += slot
 
-        if use_pre_cue and count_style not in ("signal_beep", "signal_bar") and (t + 12.0 * beat_sec) <= end_limit:
-            if count_style == "every_beat":
-                pre_w = ["다섯!", "여섯!", "일곱!", "여덟!"] if not use_en else ["Five!", "Six!", "Seven!", "Eight!"]
-                for w in pre_w:
-                    _push("pre_cue", w, 1)
+        if eff_intro in ("ready", "ready_go"):
+            pre_slot = 2.0 * beat_sec
+            cue_txt = (
+                ("준비!" if not use_en else "Ready!")
+                if eff_intro == "ready"
+                else ("준비, 시작!" if not use_en else "Ready, go!")
+            )
+            if beat1_start >= pre_slot:
+                t = round(beat1_start - pre_slot, 4)
+                _push("pre_cue", cue_txt, 2, track=2, beat_active=False)
+                t = beat1_start
             else:
-                pre_p = ["다섯, 여섯!", "일곱, 여덟!"] if not use_en else ["Five, six!", "Seven, eight!"]
-                for p in pre_p:
-                    _push("pre_cue", p, 2)
+                t = beat1_start
+                _push("pre_cue", cue_txt, 2, track=2, beat_active=False)
+        elif eff_intro == "count_5678":
+            pre_slot = 4.0 * beat_sec
+            is_sig_style = count_style in ("signal_beep", "signal_bar")
+            pre_track = 2 if is_sig_style else 3
+            pre_beat_active = not is_sig_style
+            if beat1_start >= pre_slot and (beat1_start + 4.0 * beat_sec) <= end_limit + 0.05:
+                t = round(beat1_start - pre_slot, 4)
+                if count_style == "every_beat":
+                    pre_w = ["다섯!", "여섯!", "일곱!", "여덟!"] if not use_en else ["Five!", "Six!", "Seven!", "Eight!"]
+                    for w in pre_w:
+                        _push("pre_cue", w, 1, track=pre_track, beat_active=pre_beat_active)
+                else:
+                    pre_p = ["다섯, 여섯!", "일곱, 여덟!"] if not use_en else ["Five, six!", "Seven, eight!"]
+                    for p in pre_p:
+                        _push("pre_cue", p, 2, track=pre_track, beat_active=pre_beat_active)
+                t = beat1_start
+            elif (beat1_start + 12.0 * beat_sec) <= end_limit + 0.05:
+                t = beat1_start
+                if count_style == "every_beat":
+                    pre_w = ["다섯!", "여섯!", "일곱!", "여덟!"] if not use_en else ["Five!", "Six!", "Seven!", "Eight!"]
+                    for w in pre_w:
+                        _push("pre_cue", w, 1, track=pre_track, beat_active=pre_beat_active)
+                else:
+                    pre_p = ["다섯, 여섯!", "일곱, 여덟!"] if not use_en else ["Five, six!", "Seven, eight!"]
+                    for p in pre_p:
+                        _push("pre_cue", p, 2, track=pre_track, beat_active=pre_beat_active)
+        else:
+            t = beat1_start
 
         kr_openers = ["하나, 둘!", "둘, 둘!", "셋, 둘!", "넷, 둘!", "다섯, 둘!", "여섯, 둘!", "일곱, 둘!", "여덟, 둘!"]
         en_openers = ["One, two!", "Two, two!", "Three, two!", "Four, two!", "Five, two!", "Six, two!", "Seven, two!", "Eight, two!"]
@@ -2139,7 +2199,8 @@ class JumpRopeEngine:
                     _push("count" if txt_c else "beat_hold", txt_c, nb)
             bar_idx += 1
 
-        return evs, max(0.0, t - max(0.0, float(first_beat_sec or 0.0)))
+        first_ev_time = evs[0]["time"] if evs else beat1_start
+        return evs, max(0.0, t - first_ev_time)
 
     @classmethod
     def build_timeline_events(cls, params: Dict[str, Any]) -> Dict[str, Any]:
@@ -2159,6 +2220,7 @@ class JumpRopeEngine:
         trans_gap = float(params.get("transition_gap_sec", 0.55))
         include_start_end = bool(params.get("include_start_end", True))
         use_pre_cue = bool(params.get("use_pre_cue", True))
+        intro_cue_mode = (params.get("intro_cue_mode") or "auto").strip()
         recovery_mode = params.get("recovery_mode", "guide")
         if recovery_mode not in JR_RECOVERY_MODES:
             recovery_mode = "guide"
@@ -2172,12 +2234,17 @@ class JumpRopeEngine:
 
         beat_sec = 60.0 / bpm
         events: List[Dict[str, Any]] = []
-        curr_time = 1.0
+        raw_start = params.get("start_offset_sec")
+        start_offset = max(0.0, float(raw_start)) if raw_start is not None else 1.0
+        curr_time = start_offset
 
         # Mode A: Full BGM 8-beat continuous counting locked to BGM tempo & first beat
         if params.get("bgm_full_8beat_mode"):
             target_dur_sec = max(30.0, float(params.get("bgm_total_duration_sec") or 180.0))
-            first_beat_sec = max(0.0, float(params.get("bgm_first_beat_sec") or 0.0))
+            first_beat_sec = max(
+                0.0,
+                float(raw_start if raw_start is not None else (params.get("bgm_first_beat_sec") or 0.0)),
+            )
             full_evs, span_dur = cls.build_full_bgm_8beat_events(
                 total_duration_sec=target_dur_sec,
                 bpm=bpm,
@@ -2187,9 +2254,11 @@ class JumpRopeEngine:
                 use_pre_cue=use_pre_cue,
                 stage=stages_list[0]["id"] if stages_list else "stage_bgm_8beat",
                 stage_folder="01_BGM_8박자",
+                intro_cue_mode=intro_cue_mode,
             )
+            actual_start_offset = float(full_evs[0]["time"]) if full_evs else first_beat_sec
             return {
-                "total_duration_sec": round(max(target_dur_sec, first_beat_sec + span_dur), 2),
+                "total_duration_sec": round(max(target_dur_sec, actual_start_offset + span_dur), 2),
                 "events": full_evs,
                 "tempo_bpm": bpm,
                 "count_style": count_style,
@@ -2197,7 +2266,9 @@ class JumpRopeEngine:
                 "language": lg,
                 "coaching_mode": mode,
                 "lang_order": lang_order,
-                "start_offset_sec": round(first_beat_sec, 4),
+                "start_offset_sec": round(actual_start_offset, 4),
+                "beat1_start_sec": round(first_beat_sec, 4),
+                "intro_cue_mode": intro_cue_mode,
             }
 
         # 1. Start cue
@@ -2308,8 +2379,8 @@ class JumpRopeEngine:
                     wait_sec if (cadence == "cue_only" and wait_sec > 0) else 0.25
                 )
 
-            # (3) Pre-cue ("5, 6! 7, 8!" or Long-Rope/Double-Dutch entry) locked to movement BPM
-            if is_rhythmic and use_pre_cue:
+            # (3) Pre-cue ("5, 6! 7, 8!" or "준비! / Ready!" or Long-Rope/Double-Dutch entry) locked to movement BPM
+            if is_rhythmic and use_pre_cue and intro_cue_mode != "none":
                 if entry_style in ("long_rope", "double_dutch"):
                     if lg == "kr":
                         watch_txt = "쌍줄 박자 보고!" if entry_style == "double_dutch" else "박자 보고!"
@@ -2338,6 +2409,32 @@ class JumpRopeEngine:
                             "movement_name": mov_name,
                         })
                         curr_time += pre_slot
+                elif intro_cue_mode in ("ready", "ready_go"):
+                    pre_slot = round(2 * mov_beat_sec, 4)
+                    cue_txt = (
+                        ("준비!" if lg == "kr" else "Ready!")
+                        if intro_cue_mode == "ready"
+                        else ("준비, 시작!" if lg == "kr" else "Ready, go!")
+                    )
+                    events.append({
+                        "time": round(curr_time, 2),
+                        "type": "pre_cue",
+                        "text": cue_txt,
+                        "force_en": lg != "kr",
+                        "sound_file": "",
+                        "track": 2,
+                        "duration": round(min(pre_slot * 0.85, 0.72), 2),
+                        "min_step_sec": pre_slot,
+                        "grid_locked": True,
+                        "grid_slot_sec": pre_slot,
+                        "beat_active": False,
+                        "bpm": mov_bpm,
+                        "stage": mov_stage,
+                        "stage_folder": s_folder,
+                        "movement_id": mov_id,
+                        "movement_name": mov_name,
+                    })
+                    curr_time += pre_slot
                 elif cadence in ("beat_2", "beat_4"):
                     pre_slot = round(2 * mov_beat_sec, 4)
                     events.append({
@@ -2579,6 +2676,8 @@ class JumpRopeEngine:
             "language": lg,
             "coaching_mode": mode,
             "lang_order": lang_order,
+            "start_offset_sec": round(start_offset, 4),
+            "intro_cue_mode": intro_cue_mode,
         }
 
     @classmethod
