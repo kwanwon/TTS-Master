@@ -19,19 +19,80 @@ def _get_user_config_dir() -> str:
     return user_dir
 
 
-def load_gemini_env() -> dict:
+DEFAULT_AI_CONFIG: Dict[str, str] = {
+    "AI_PROVIDER": "auto",  # "auto" (OpenAI if key exists, else Gemini) | "openai" | "gemini"
+    "OPENAI_API_KEY": "",
+    "OPENAI_BASE_URL": "https://api.openai.com/v1",
+    "OPENAI_MODEL_FAST": "gpt-6-luna",
+    "OPENAI_MODEL_MAIN": "gpt-6-luna",
+    "OPENAI_MODEL_COMPLEX": "gpt-6.1-terra",
+    "GEMINI_API_KEY": "",
+    "GEMINI_BASE_URL": "https://generativelanguage.googleapis.com/v1beta/openai/",
+    "GEMINI_MODEL": "gemini-3.5-flash-lite",
+    "GEMINI_MODEL_FAST": "gemini-3.5-flash-lite",
+    "GEMINI_MODEL_MAIN": "gemini-3.5-flash-lite",
+    "GEMINI_MODEL_COMPLEX": "gemini-helium",
+    "GEMINI_MODEL_FALLBACK": "gemini-4-hydrogen",
+}
+
+_DEPRECATED_GEMINI_MODELS = {
+    "gemini-3.1-flash-lite",
+    "gemini-3.1-flash-lite-preview",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+    "gemini-2.0-flash-lite",
+}
+
+
+def detect_key_provider(api_key: str) -> str:
+    """Detects AI provider from API key prefix ('sk-' -> openai, else gemini)."""
+    key = (api_key or "").strip()
+    if key.startswith("sk-"):
+        return "openai"
+    return "gemini"
+
+
+def has_any_ai_key(env_cfg: Optional[dict] = None) -> bool:
+    """Returns True if either OPENAI_API_KEY or GEMINI_API_KEY is configured."""
+    cfg = env_cfg if env_cfg is not None else load_ai_env()
+    return bool(
+        (cfg.get("OPENAI_API_KEY") or "").strip()
+        or (cfg.get("GEMINI_API_KEY") or "").strip()
+    )
+
+
+def _compress_document_text(text: str, max_chars: int) -> str:
     """
-    Loads Gemini API configuration from environment variables or .env files
-    without hardcoding sensitive keys in source code.
+    Compresses whitespace and decorative separator lines in reference documents
+    while preserving 100% of substantive text to reduce input token usage.
     """
-    config = {
-        "GEMINI_API_KEY": os.environ.get("GEMINI_API_KEY", ""),
-        "GEMINI_MODEL": os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite"),
-        "GEMINI_BASE_URL": os.environ.get(
-            "GEMINI_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1beta/openai/"
-        ),
-    }
+    if not text:
+        return ""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    compact_lines: List[str] = []
+    for raw_line in normalized.split("\n"):
+        line = re.sub(r"[ \t]+", " ", raw_line).strip()
+        if not line:
+            continue
+        if re.fullmatch(r"[-=_*~•·]{3,}", line):
+            continue
+        compact_lines.append(line)
+    compact = "\n".join(compact_lines).strip()
+    if max_chars > 0 and len(compact) > max_chars:
+        return compact[:max_chars]
+    return compact
+
+
+def load_ai_env() -> dict:
+    """
+    Loads multi-provider AI configuration (OpenAI + Gemini + model tiers)
+    from environment variables and .env files without hardcoding secrets.
+    Priority: os.environ > ~/.aimaster_tts/.env > cwd/.env > base_dir/.env.
+    """
+    config: Dict[str, str] = {}
+    for k in DEFAULT_AI_CONFIG:
+        env_val = (os.environ.get(k) or "").strip()
+        config[k] = env_val
 
     base_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     candidates = [
@@ -39,49 +100,127 @@ def load_gemini_env() -> dict:
         os.path.join(os.getcwd(), ".env"),
         os.path.join(base_dir, ".env"),
     ]
+    seen_paths = set()
 
     for env_path in candidates:
-        if os.path.exists(env_path):
-            try:
-                with open(env_path, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if not line or line.startswith("#") or "=" not in line:
-                            continue
-                        k, v = line.split("=", 1)
-                        k = k.strip()
-                        v = v.strip().strip('"').strip("'")
-                        if k == "GEMINI_API_KEY" and v and not config["GEMINI_API_KEY"]:
-                            config["GEMINI_API_KEY"] = v
-                        elif k in ("GEMINI_MODEL", "GEMINI_BASE_URL") and v:
-                            config[k] = v
-                if config["GEMINI_API_KEY"]:
-                    break
-            except Exception:
-                continue
+        norm_path = os.path.abspath(env_path)
+        if norm_path in seen_paths or not os.path.exists(norm_path):
+            continue
+        seen_paths.add(norm_path)
+        try:
+            with open(norm_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    k, v = line.split("=", 1)
+                    k = k.strip()
+                    v = v.strip().strip('"').strip("'")
+                    if k in DEFAULT_AI_CONFIG and v and not config.get(k):
+                        config[k] = v
+        except Exception:
+            continue
 
-    if not config["GEMINI_MODEL"]:
-        config["GEMINI_MODEL"] = "gemini-3.1-flash-lite"
-    if not config["GEMINI_BASE_URL"]:
-        config["GEMINI_BASE_URL"] = "https://generativelanguage.googleapis.com/v1beta/openai/"
+    explicit_gemini_model = config.get("GEMINI_MODEL", "")
+    explicit_gemini_main = config.get("GEMINI_MODEL_MAIN", "")
+
+    for k, default_val in DEFAULT_AI_CONFIG.items():
+        if not config.get(k):
+            config[k] = default_val
+
+    # Auto-migrate deprecated/retired Gemini model IDs from legacy .env files
+    for mk in ("GEMINI_MODEL", "GEMINI_MODEL_FAST", "GEMINI_MODEL_MAIN"):
+        if config.get(mk, "") in _DEPRECATED_GEMINI_MODELS:
+            config[mk] = DEFAULT_AI_CONFIG["GEMINI_MODEL"]
+
+    # Mirror custom non-deprecated GEMINI_MODEL into GEMINI_MODEL_MAIN if not set separately
+    if (
+        explicit_gemini_model
+        and explicit_gemini_model not in _DEPRECATED_GEMINI_MODELS
+        and not explicit_gemini_main
+    ):
+        config["GEMINI_MODEL_MAIN"] = explicit_gemini_model
 
     return config
 
 
-def save_gemini_api_key(api_key: str, model: str = "gemini-3.1-flash-lite"):
-    """Saves the Gemini API key safely to ~/.aimaster_tts/.env and local .env."""
-    api_key = (api_key or "").strip()
-    if not api_key:
+def load_gemini_env() -> dict:
+    """Backward-compatible alias returning the full multi-provider AI env config."""
+    return load_ai_env()
+
+
+def _upsert_env_file(env_path: str, updates: Dict[str, Optional[str]]) -> None:
+    """Updates key=value entries in a .env file in-place while preserving other lines."""
+    clean_updates = {k: v for k, v in (updates or {}).items() if v is not None}
+    if not clean_updates:
         return
-    env_content = (
-        f"GEMINI_API_KEY={api_key}\n"
-        f"GEMINI_MODEL={model}\n"
-        f"GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai/\n"
-    )
-    user_dir = _get_user_config_dir()
+
+    existing_lines: List[str] = []
+    if os.path.exists(env_path):
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                existing_lines = f.read().splitlines()
+        except Exception:
+            existing_lines = []
+
+    new_lines: List[str] = []
+    handled = set()
+    for raw_line in existing_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or "=" not in stripped:
+            new_lines.append(raw_line)
+            continue
+        k, _ = stripped.split("=", 1)
+        k = k.strip()
+        if k in clean_updates:
+            handled.add(k)
+            val = (clean_updates[k] or "").strip()
+            if val:
+                new_lines.append(f"{k}={val}")
+            # If val == "", omit the line to clear the key cleanly
+        else:
+            new_lines.append(raw_line)
+
+    for k, v in clean_updates.items():
+        if k not in handled:
+            val = (v or "").strip()
+            if val:
+                new_lines.append(f"{k}={val}")
+
+    content = "\n".join(new_lines).rstrip("\n") + "\n"
+    with open(env_path, "w", encoding="utf-8") as f:
+        f.write(content)
     try:
-        with open(os.path.join(user_dir, ".env"), "w", encoding="utf-8") as f:
-            f.write(env_content)
+        os.chmod(env_path, 0o600)
+    except Exception:
+        pass
+
+
+def save_ai_env_keys(
+    openai_api_key: Optional[str] = None,
+    gemini_api_key: Optional[str] = None,
+    extra_vars: Optional[Dict[str, str]] = None,
+) -> None:
+    """
+    Safely upserts OpenAI / Gemini API keys and model env vars into
+    ~/.aimaster_tts/.env and local workspace .env without wiping other entries.
+    """
+    updates: Dict[str, Optional[str]] = {}
+    if openai_api_key is not None:
+        updates["OPENAI_API_KEY"] = openai_api_key.strip()
+    if gemini_api_key is not None:
+        updates["GEMINI_API_KEY"] = gemini_api_key.strip()
+    if extra_vars:
+        for k, v in extra_vars.items():
+            if k and v is not None:
+                updates[k.strip()] = str(v).strip()
+
+    if not updates:
+        return
+
+    user_env = os.path.join(_get_user_config_dir(), ".env")
+    try:
+        _upsert_env_file(user_env, updates)
     except Exception:
         pass
 
@@ -89,10 +228,32 @@ def save_gemini_api_key(api_key: str, model: str = "gemini-3.1-flash-lite"):
     local_env = os.path.join(base_dir, ".env")
     try:
         if os.access(base_dir, os.W_OK):
-            with open(local_env, "w", encoding="utf-8") as f:
-                f.write(env_content)
+            _upsert_env_file(local_env, updates)
     except Exception:
         pass
+
+    for k, v in updates.items():
+        if v:
+            os.environ[k] = v
+        elif k in os.environ:
+            os.environ.pop(k, None)
+
+
+def save_gemini_api_key(api_key: str, model: Optional[str] = None):
+    """Saves the Gemini API key safely without overwriting OpenAI keys or other .env entries."""
+    api_key = (api_key or "").strip()
+    if not api_key:
+        return
+    effective_model = (model or "").strip()
+    if not effective_model or effective_model in _DEPRECATED_GEMINI_MODELS:
+        effective_model = DEFAULT_AI_CONFIG["GEMINI_MODEL"]
+    save_ai_env_keys(
+        gemini_api_key=api_key,
+        extra_vars={
+            "GEMINI_MODEL": effective_model,
+            "GEMINI_BASE_URL": DEFAULT_AI_CONFIG["GEMINI_BASE_URL"],
+        },
+    )
 
 
 def load_common_settings() -> dict:
@@ -317,42 +478,216 @@ def fetch_text_from_url(url: str) -> str:
 
 
 class AIGenerator:
-    def __init__(self, api_key: str = ""):
-        self.env_config = load_gemini_env()
-        effective_key = api_key.strip() if api_key else self.env_config.get("GEMINI_API_KEY", "")
-        self.model = self.env_config.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
-        self.base_url = self.env_config.get(
-            "GEMINI_BASE_URL",
-            "https://generativelanguage.googleapis.com/v1beta/openai/"
+    def __init__(
+        self,
+        api_key: str = "",
+        openai_api_key: str = "",
+        gemini_api_key: str = "",
+    ):
+        self.env_config = load_ai_env()
+        self._explicit_single_mode = False
+
+        single_key = (api_key or "").strip()
+        explicit_oa = (openai_api_key or "").strip()
+        explicit_gm = (gemini_api_key or "").strip()
+
+        if single_key and not explicit_oa and not explicit_gm:
+            self._explicit_single_mode = True
+            if detect_key_provider(single_key) == "openai":
+                oa_key, gm_key = single_key, ""
+            else:
+                oa_key, gm_key = "", single_key
+        elif explicit_oa or explicit_gm:
+            self._explicit_single_mode = True
+            oa_key, gm_key = explicit_oa, explicit_gm
+        else:
+            oa_key = (self.env_config.get("OPENAI_API_KEY") or "").strip()
+            gm_key = (self.env_config.get("GEMINI_API_KEY") or "").strip()
+
+        self.last_used_provider = ""
+        self.last_used_model = ""
+        self._build_clients(oa_key, gm_key)
+
+    def _build_clients(self, openai_key: str, gemini_key: str) -> None:
+        oa_base = self.env_config.get("OPENAI_BASE_URL", DEFAULT_AI_CONFIG["OPENAI_BASE_URL"])
+        gm_base = self.env_config.get("GEMINI_BASE_URL", DEFAULT_AI_CONFIG["GEMINI_BASE_URL"])
+
+        self.openai_client = (
+            OpenAI(api_key=openai_key, base_url=oa_base, timeout=40.0)
+            if openai_key else None
         )
-        self.client = (
-            OpenAI(api_key=effective_key, base_url=self.base_url, timeout=30.0)
-            if effective_key else None
+        self.gemini_client = (
+            OpenAI(api_key=gemini_key, base_url=gm_base, timeout=40.0)
+            if gemini_key else None
         )
 
+        pref = (self.env_config.get("AI_PROVIDER") or "auto").strip().lower()
+        if pref == "gemini" and self.gemini_client:
+            self.primary_provider = "gemini"
+        elif pref == "openai" and self.openai_client:
+            self.primary_provider = "openai"
+        elif self.openai_client:
+            self.primary_provider = "openai"
+        elif self.gemini_client:
+            self.primary_provider = "gemini"
+        else:
+            self.primary_provider = "openai"
+
+        if self.primary_provider == "openai":
+            self.client = self.openai_client
+            self.base_url = oa_base
+            self.model = self.env_config.get("OPENAI_MODEL_MAIN", DEFAULT_AI_CONFIG["OPENAI_MODEL_MAIN"])
+        else:
+            self.client = self.gemini_client
+            self.base_url = gm_base
+            self.model = self.env_config.get("GEMINI_MODEL_MAIN", DEFAULT_AI_CONFIG["GEMINI_MODEL_MAIN"])
+
+    def get_active_summary(self) -> str:
+        """Returns a concise summary of active primary/complex/backup models."""
+        if self.primary_provider == "openai" and self.openai_client:
+            m_main = self.env_config.get("OPENAI_MODEL_MAIN", DEFAULT_AI_CONFIG["OPENAI_MODEL_MAIN"])
+            m_cx = self.env_config.get("OPENAI_MODEL_COMPLEX", DEFAULT_AI_CONFIG["OPENAI_MODEL_COMPLEX"])
+            backup = " · 백업 Gemini" if self.gemini_client else ""
+            return f"OpenAI (주력 {m_main} · 고난도 {m_cx}{backup})"
+        if self.gemini_client:
+            m_main = self.env_config.get("GEMINI_MODEL_MAIN", DEFAULT_AI_CONFIG["GEMINI_MODEL_MAIN"])
+            m_cx = self.env_config.get("GEMINI_MODEL_COMPLEX", DEFAULT_AI_CONFIG["GEMINI_MODEL_COMPLEX"])
+            return f"Gemini (주력 {m_main} · 고난도 {m_cx})"
+        return "API 키 미설정"
+
     def _ensure_client(self) -> bool:
-        if self.client:
+        if self.openai_client or self.gemini_client:
             return True
-        self.env_config = load_gemini_env()
-        key = self.env_config.get("GEMINI_API_KEY", "")
-        if key:
-            self.client = OpenAI(api_key=key, base_url=self.base_url, timeout=30.0)
+        if self._explicit_single_mode:
+            return False
+        self.env_config = load_ai_env()
+        oa_key = (self.env_config.get("OPENAI_API_KEY") or "").strip()
+        gm_key = (self.env_config.get("GEMINI_API_KEY") or "").strip()
+        if oa_key or gm_key:
+            self._build_clients(oa_key, gm_key)
             return True
         return False
 
     def set_api_key(self, api_key: str):
         api_key = (api_key or "").strip()
-        if api_key:
-            save_gemini_api_key(api_key, self.model)
-            self.client = OpenAI(api_key=api_key, base_url=self.base_url, timeout=30.0)
+        if not api_key:
+            return
+        if detect_key_provider(api_key) == "openai":
+            save_ai_env_keys(openai_api_key=api_key)
+        else:
+            save_ai_env_keys(gemini_api_key=api_key)
+        self.env_config = load_ai_env()
+        self._explicit_single_mode = False
+        self._build_clients(
+            (self.env_config.get("OPENAI_API_KEY") or "").strip(),
+            (self.env_config.get("GEMINI_API_KEY") or "").strip(),
+        )
 
     def test_connection(self) -> tuple:
-        """Tests if the configured Gemini API key and model respond properly."""
+        """Tests if the configured AI API key and active model respond properly."""
         try:
-            res = self._call_llm("Say OK", "OK", max_tokens=10, temperature=0.1)
-            return True, f"연결 성공! (모델: {self.model}, 응답: {res[:20]})"
+            res = self._call_llm(
+                "Say OK",
+                "OK",
+                max_tokens=16,
+                temperature=0.1,
+                tier="fast",
+                reasoning_effort="none",
+            )
+            prov = (self.last_used_provider or self.primary_provider).upper()
+            mdl = self.last_used_model or self.model
+            return True, f"연결 성공! ({prov} · {mdl}, 응답: {res[:20]})"
         except Exception as e:
             return False, f"연결 실패: {str(e)}"
+
+    @staticmethod
+    def _is_openai_reasoning_family(model_id: str) -> bool:
+        m = (model_id or "").strip().lower()
+        return m.startswith(("gpt-5", "gpt-6", "o1", "o3", "o4"))
+
+    def _build_route_plan(self, tier: str = "main") -> List[tuple]:
+        cfg = self.env_config
+        oa_fast = cfg.get("OPENAI_MODEL_FAST", DEFAULT_AI_CONFIG["OPENAI_MODEL_FAST"])
+        oa_main = cfg.get("OPENAI_MODEL_MAIN", DEFAULT_AI_CONFIG["OPENAI_MODEL_MAIN"])
+        oa_cx = cfg.get("OPENAI_MODEL_COMPLEX", DEFAULT_AI_CONFIG["OPENAI_MODEL_COMPLEX"])
+        gm_fast = cfg.get("GEMINI_MODEL_FAST", DEFAULT_AI_CONFIG["GEMINI_MODEL_FAST"])
+        gm_main = cfg.get("GEMINI_MODEL_MAIN", DEFAULT_AI_CONFIG["GEMINI_MODEL_MAIN"])
+        gm_cx = cfg.get("GEMINI_MODEL_COMPLEX", DEFAULT_AI_CONFIG["GEMINI_MODEL_COMPLEX"])
+        gm_fb = cfg.get("GEMINI_MODEL_FALLBACK", DEFAULT_AI_CONFIG["GEMINI_MODEL_FALLBACK"])
+
+        raw_plan: List[tuple] = []
+        if self.primary_provider == "openai" and self.openai_client:
+            if tier == "fast":
+                raw_plan.extend([("openai", oa_fast), ("openai", oa_main)])
+                if self.gemini_client:
+                    raw_plan.append(("gemini", gm_fast))
+            elif tier == "complex":
+                raw_plan.append(("openai", oa_cx))
+                if self.gemini_client:
+                    raw_plan.append(("gemini", gm_cx))
+                raw_plan.append(("openai", oa_main))
+                if self.gemini_client:
+                    raw_plan.append(("gemini", gm_fb))
+            else:  # "main"
+                raw_plan.extend([("openai", oa_main), ("openai", oa_cx)])
+                if self.gemini_client:
+                    raw_plan.append(("gemini", gm_main))
+        elif self.gemini_client:
+            if tier == "fast":
+                raw_plan.extend([("gemini", gm_fast), ("gemini", gm_main), ("gemini", gm_fb)])
+            elif tier == "complex":
+                raw_plan.extend([("gemini", gm_cx), ("gemini", gm_fb), ("gemini", gm_main)])
+            else:  # "main"
+                raw_plan.extend([("gemini", gm_main), ("gemini", gm_cx), ("gemini", gm_fb)])
+
+        deduped: List[tuple] = []
+        seen = set()
+        for item in raw_plan:
+            if item[1] and item not in seen:
+                seen.add(item)
+                deduped.append(item)
+        return deduped
+
+    def _build_chat_kwargs(
+        self,
+        provider: str,
+        model: str,
+        system_prompt: str,
+        user_message: str,
+        max_tokens: int,
+        temperature: float,
+        response_format: Optional[dict],
+        reasoning_effort: str,
+    ) -> dict:
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_message},
+            ],
+        }
+        eff = (reasoning_effort or "none").strip().lower()
+
+        if provider == "openai" and self._is_openai_reasoning_family(model):
+            kwargs["reasoning_effort"] = eff
+            if eff == "none":
+                kwargs["max_completion_tokens"] = max_tokens
+                kwargs["temperature"] = temperature
+            else:
+                # OpenAI reasoning models reject non-default temperature when reasoning is active
+                kwargs["max_completion_tokens"] = max_tokens + 1024
+        elif provider == "gemini":
+            kwargs["reasoning_effort"] = eff
+            kwargs["temperature"] = temperature
+            # Add headroom when reasoning is active so thinking tokens never starve output
+            kwargs["max_tokens"] = (max_tokens + 1024) if eff != "none" else max_tokens
+        else:
+            kwargs["max_tokens"] = max_tokens
+            kwargs["temperature"] = temperature
+
+        if response_format:
+            kwargs["response_format"] = response_format
+        return kwargs
 
     def _call_llm(
         self,
@@ -360,52 +695,65 @@ class AIGenerator:
         user_message: str,
         max_tokens: int = 1600,
         temperature: float = 0.55,
-        response_format: Optional[dict] = None
+        response_format: Optional[dict] = None,
+        tier: str = "main",
+        reasoning_effort: str = "none",
     ) -> str:
         if not self._ensure_client():
-            raise RuntimeError("Gemini API 키가 설정되지 않았습니다. 상단 [⚙️ AI·수련자료 통합 설정]에서 API 키를 입력해 주세요.")
+            raise RuntimeError(
+                "AI API 키(OpenAI 또는 Gemini)가 설정되지 않았습니다. "
+                "상단 [⚙️ AI·수련자료 통합 설정]에서 API 키를 입력해 주세요."
+            )
 
-        models_to_try = [
-            self.model,
-            "gemini-3.1-flash-lite",
-            "gemini-3.1-flash-lite-preview",
-            "gemini-2.5-flash-lite",
-        ]
-        seen = []
-        unique_models = [m for m in models_to_try if not (m in seen or seen.append(m))]
-
+        route_plan = self._build_route_plan(tier)
         last_err = None
-        for m in unique_models:
-            try:
-                kwargs = {
-                    "model": m,
-                    "messages": [
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_message},
-                    ],
-                    "temperature": temperature,
-                    "max_tokens": max_tokens,
-                }
-                if response_format:
-                    kwargs["response_format"] = response_format
 
-                response = self.client.chat.completions.create(**kwargs)
+        for provider, model in route_plan:
+            client = self.openai_client if provider == "openai" else self.gemini_client
+            if client is None:
+                continue
+
+            kwargs = self._build_chat_kwargs(
+                provider=provider,
+                model=model,
+                system_prompt=system_prompt,
+                user_message=user_message,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                response_format=response_format,
+                reasoning_effort=reasoning_effort,
+            )
+
+            try:
+                response = client.chat.completions.create(**kwargs)
                 content = response.choices[0].message.content
                 if content:
+                    self.last_used_provider = provider
+                    self.last_used_model = model
                     return content.strip()
             except Exception as e:
-                # 만약 response_format을 지원하지 않는 에러라면 없이 재시도
-                if response_format:
+                last_err = e
+                # Retry once dropping optional params if rejected by a fallback model
+                retry_kw = dict(kwargs)
+                dropped = False
+                if "reasoning_effort" in retry_kw:
+                    retry_kw.pop("reasoning_effort", None)
+                    if provider == "openai" and self._is_openai_reasoning_family(model):
+                        retry_kw.pop("temperature", None)
+                    dropped = True
+                if response_format and "response_format" in retry_kw:
+                    retry_kw.pop("response_format", None)
+                    dropped = True
+                if dropped:
                     try:
-                        kwargs.pop("response_format", None)
-                        response = self.client.chat.completions.create(**kwargs)
+                        response = client.chat.completions.create(**retry_kw)
                         content = response.choices[0].message.content
                         if content:
+                            self.last_used_provider = provider
+                            self.last_used_model = model
                             return content.strip()
                     except Exception as e2:
                         last_err = e2
-                        continue
-                last_err = e
                 continue
 
         raise RuntimeError(f"AI 호출 오류: {str(last_err)}")
@@ -552,7 +900,7 @@ class AIGenerator:
    - 콤보마다 1개의 핵심 타격 기술이 체력 운동과 깔끔하게 조화를 이루어야 수련생들이 지치지 않고 최고 강도로 집중할 수 있습니다!
 
 8. [사범님 주문 콤보 개수 엄격 준수 - 정확히 총 {target_count}개 콤보]:
-   - 사범님의 요청({user_prompt})에 명시된 콤보 개수에 따라 **반드시 정확히 총 {target_count}개의 세트별 콤보(1번 콤보부터 {target_count}번 콤보까지)**를 완성도 높게 구성하세요.
+   - 사범님의 요청에 명시된 콤보 개수에 따라 **반드시 정확히 총 {target_count}개의 세트별 콤보(1번 콤보부터 {target_count}번 콤보까지)**를 완성도 높게 구성하세요.
    - 절대로 임의로 콤보를 추가하거나 4개로 강제하지 마세요. combos 배열 길이는 반드시 정확히 {target_count}개여야 합니다.
    - 모든 콤보의 speech와 tip은 절대로 빈칸 없이 100% 충실히 작성하세요.
 9. 특수기호(&, · 등)는 읽을 때 어색하므로 제목과 구령에 절대 쓰지 마세요.
@@ -569,18 +917,22 @@ class AIGenerator:
   ]
 }}"""
 
+        compact_doc = _compress_document_text(document_text, 4000)
+        compact_common = _compress_document_text(common_info, 3000)
         user_msg = f"[사범님 운동 요구사항]\n{user_prompt.strip() if user_prompt else '제공된 수련계획표 기반 서킷 구성'}\n"
-        if document_text:
-            user_msg += f"\n[참고 수련계획표/링크 문서 내용]\n{document_text[:4000]}\n"
-        elif common_info:
-            user_msg += f"\n[공통 설정 수련계획표/기본 정보]\n{common_info[:3000]}\n"
+        if compact_doc:
+            user_msg += f"\n[참고 수련계획표/링크 문서 내용]\n{compact_doc}\n"
+        elif compact_common:
+            user_msg += f"\n[공통 설정 수련계획표/기본 정보]\n{compact_common}\n"
 
         raw_resp = self._call_llm(
             system_prompt,
             user_msg,
             max_tokens=1600,
             temperature=0.45,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            tier="complex" if len(document_text.strip()) > 2500 else "main",
+            reasoning_effort="low",
         )
         return self._parse_circuit_json_response(raw_resp, expected_count=target_count)
 
@@ -654,7 +1006,9 @@ class AIGenerator:
             user_msg,
             max_tokens=1600,
             temperature=0.4,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            tier="main",
+            reasoning_effort="none",
         )
         return self._parse_circuit_json_response(raw_resp, expected_count=target_count)
 
@@ -834,16 +1188,25 @@ class AIGenerator:
 6. 동작과 동작 사이, 또는 수련생들이 실제로 운동을 수행하는 시간에는 반드시 [딜레이 3초], [딜레이 5초], [딜레이 10초] 형태로 대기 태그를 삽입하세요.
 7. 만약 사범님이 기존 대본 초안의 한글 내용을 일부 수정해서 다시 생성을 요청한 경우, 수정된 한글 동작과 횟수를 100% 반영하여 영어 구령과 흐름을 자연스럽게 맞춰주세요."""
 
+        compact_doc = _compress_document_text(document_text, 4000)
+        compact_common = _compress_document_text(common_info, 3000)
         user_message = f"[사범님 요구사항 / 지시사항]:\n{user_text.strip() if user_text else '제공된 내용 기반 대본 작성'}\n"
         if existing_draft.strip():
             user_message += f"\n[사범님이 현재 화면에서 작성/수정한 대본 내용 (이 한글 내용을 기준으로 영어 구령과 대본 완성)]:\n{existing_draft.strip()}\n"
-        if document_text.strip():
-            user_message += f"\n[첨부된 수련계획표/구글드라이브 문서 내용]:\n{document_text[:4000]}\n"
-        elif common_info:
-            user_message += f"\n[공통 설정 수련계획표/기본 정보]:\n{common_info[:3000]}\n"
+        if compact_doc:
+            user_message += f"\n[첨부된 수련계획표/구글드라이브 문서 내용]:\n{compact_doc}\n"
+        elif compact_common:
+            user_message += f"\n[공통 설정 수련계획표/기본 정보]:\n{compact_common}\n"
 
         try:
-            return self._call_llm(system_prompt, user_message, max_tokens=1600, temperature=0.55)
+            return self._call_llm(
+                system_prompt,
+                user_message,
+                max_tokens=1600,
+                temperature=0.55,
+                tier="main",
+                reasoning_effort="low" if len(document_text.strip()) > 2500 else "none",
+            )
         except Exception as e:
             print(traceback.format_exc())
             return f"오류: {str(e)}"
@@ -993,20 +1356,24 @@ class AIGenerator:
 [반드시 아래 JSON 포맷으로만 응답하세요]
 {schema_desc}"""
 
+        compact_doc = _compress_document_text(document_text, 3500)
+        compact_common = _compress_document_text(common_info, 2500)
         user_msg = f"[사범님 요구사항]: {user_prompt.strip() if user_prompt else '아래 내용 기반 자동 완성'}\n\n"
         if refine_mode or not user_prompt.strip():
             user_msg += f"{current_context}\n"
-        if document_text.strip():
-            user_msg += f"\n[참고 수련계획표/링크 문서]:\n{document_text[:3500]}\n"
-        elif common_info:
-            user_msg += f"\n[공통 설정 수련계획표]:\n{common_info[:2500]}\n"
+        if compact_doc:
+            user_msg += f"\n[참고 수련계획표/링크 문서]:\n{compact_doc}\n"
+        elif compact_common:
+            user_msg += f"\n[공통 설정 수련계획표]:\n{compact_common}\n"
 
         raw_resp = self._call_llm(
             system_prompt,
             user_msg,
             max_tokens=1500,
             temperature=0.45,
-            response_format={"type": "json_object"}
+            response_format={"type": "json_object"},
+            tier="main",
+            reasoning_effort="low" if len(document_text.strip()) > 2000 else "none",
         )
         data = self.robust_json_loads(raw_resp)
         data["tab_mode"] = tab_mode
@@ -1157,10 +1524,12 @@ class AIGenerator:
                 for m in existing_movements
             ]
             user_msg += f"\n[현재 표에 입력/수정된 동작 목록 (한글 내용 최우선 유지)]:\n{json.dumps(simplified, ensure_ascii=False, indent=2)}\n"
-        if document_text.strip():
-            user_msg += f"\n[참고 수련계획표/링크 문서]:\n{document_text[:3000]}\n"
-        elif common_info:
-            user_msg += f"\n[공통 설정 수련계획표]:\n{common_info[:2000]}\n"
+        compact_doc = _compress_document_text(document_text, 3000)
+        compact_common = _compress_document_text(common_info, 2000)
+        if compact_doc:
+            user_msg += f"\n[참고 수련계획표/링크 문서]:\n{compact_doc}\n"
+        elif compact_common:
+            user_msg += f"\n[공통 설정 수련계획표]:\n{compact_common}\n"
 
         raw_resp = self._call_llm(
             system_prompt,
@@ -1168,6 +1537,8 @@ class AIGenerator:
             max_tokens=2200,
             temperature=0.45,
             response_format={"type": "json_object"},
+            tier="complex" if len(document_text.strip()) > 2500 else "main",
+            reasoning_effort="low",
         )
 
         cleaned = re.sub(r"^```(?:json)?\s*", "", raw_resp.strip(), flags=re.IGNORECASE)
@@ -1325,6 +1696,8 @@ class AIGenerator:
             max_tokens=500,
             temperature=0.35,
             response_format={"type": "json_object"},
+            tier="fast",
+            reasoning_effort="none",
         )
         cleaned = re.sub(r"^```(?:json)?\s*", "", raw_resp.strip(), flags=re.IGNORECASE)
         cleaned = re.sub(r"\s*```$", "", cleaned.strip())
@@ -1445,10 +1818,12 @@ class AIGenerator:
             ]
             user_msg += f"\n[현재 진도 단계]:\n{json.dumps(simple_stages, ensure_ascii=False, indent=2)}\n"
             user_msg += f"\n[현재 동작 목록 (한글 내용/순서 유지)]:\n{json.dumps(simple_moves, ensure_ascii=False, indent=2)}\n"
-        if document_text.strip():
-            user_msg += f"\n[업로드된 음악줄넘기 지도표/문서 원문]:\n{document_text[:5500]}\n"
-        elif common_info:
-            user_msg += f"\n[공통 설정 수련계획표 참고]:\n{common_info[:2500]}\n"
+        compact_doc = _compress_document_text(document_text, 5500)
+        compact_common = _compress_document_text(common_info, 2500)
+        if compact_doc:
+            user_msg += f"\n[업로드된 음악줄넘기 지도표/문서 원문]:\n{compact_doc}\n"
+        elif compact_common:
+            user_msg += f"\n[공통 설정 수련계획표 참고]:\n{compact_common}\n"
 
         raw_resp = self._call_llm(
             system_prompt,
@@ -1456,6 +1831,8 @@ class AIGenerator:
             max_tokens=2800,
             temperature=0.4,
             response_format={"type": "json_object"},
+            tier="complex" if not refine_mode else "main",
+            reasoning_effort="low",
         )
         parsed = self.robust_json_loads(raw_resp)
 
@@ -1592,6 +1969,8 @@ class AIGenerator:
             max_tokens=500,
             temperature=0.35,
             response_format={"type": "json_object"},
+            tier="fast",
+            reasoning_effort="none",
         )
         parsed = self.robust_json_loads(raw_resp)
         return {

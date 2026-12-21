@@ -6,8 +6,11 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from core.ai_generator import (
+    load_ai_env,
     load_gemini_env,
+    save_ai_env_keys,
     save_gemini_api_key,
+    has_any_ai_key,
     load_common_settings,
     save_common_settings,
     extract_text_from_file,
@@ -46,16 +49,32 @@ class GlobalAISettingsDialog(QDialog):
         layout.addWidget(top_guide)
 
         # ------------------------------------------------------------------
-        # 1. Google Gemini API 키 설정
+        # 1. AI API 키 설정 (OpenAI 우선 권장 + Google Gemini 백업)
         # ------------------------------------------------------------------
-        g_key = QGroupBox("🔑 1. Google Gemini API Key 설정 (AI 대본 및 현장 영어 자동완성)")
+        g_key = QGroupBox("🔑 1. AI API Key 설정 (OpenAI 최저가·고품질 권장 / Gemini 무료·백업)")
         g_key.setStyleSheet("QGroupBox { font-weight: bold; }")
         l_key = QVBoxLayout(g_key)
 
+        h_oa = QHBoxLayout()
+        h_oa.addWidget(QLabel("OpenAI Key:"))
+        self.txt_openai_key = QLineEdit()
+        self.txt_openai_key.setPlaceholderText("OpenAI API 키 (권장 · sk-proj-... / 최저가·고품질)")
+        self.txt_openai_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.txt_openai_key.setStyleSheet("padding: 6px; font-size: 13px;")
+        h_oa.addWidget(self.txt_openai_key, stretch=1)
+
+        self.btn_test_key = QPushButton("🔍 연결 확인")
+        self.btn_test_key.setStyleSheet(
+            "background-color: #2563eb; color: white; font-weight: bold; padding: 6px 12px; border-radius: 5px;"
+        )
+        self.btn_test_key.clicked.connect(self._on_test_api_key)
+        h_oa.addWidget(self.btn_test_key)
+        l_key.addLayout(h_oa)
+
         h_key = QHBoxLayout()
-        h_key.addWidget(QLabel("API Key:"))
+        h_key.addWidget(QLabel("Gemini Key:"))
         self.txt_api_key = QLineEdit()
-        self.txt_api_key.setPlaceholderText("Google AI Studio에서 발급받은 API 키 입력 (예: AIzaSy...)")
+        self.txt_api_key.setPlaceholderText("Google AI Studio API 키 (선택/백업 · AIzaSy...)")
         self.txt_api_key.setEchoMode(QLineEdit.EchoMode.Password)
         self.txt_api_key.setStyleSheet("padding: 6px; font-size: 13px;")
         h_key.addWidget(self.txt_api_key, stretch=1)
@@ -63,13 +82,6 @@ class GlobalAISettingsDialog(QDialog):
         self.cb_show_key = QCheckBox("키 보기")
         self.cb_show_key.toggled.connect(self._on_toggle_show_key)
         h_key.addWidget(self.cb_show_key)
-
-        self.btn_test_key = QPushButton("🔍 연결 확인")
-        self.btn_test_key.setStyleSheet(
-            "background-color: #2563eb; color: white; font-weight: bold; padding: 6px 12px; border-radius: 5px;"
-        )
-        self.btn_test_key.clicked.connect(self._on_test_api_key)
-        h_key.addWidget(self.btn_test_key)
         l_key.addLayout(h_key)
 
         self.lbl_key_status = QLabel("상태: 저장된 API 키를 확인합니다.")
@@ -202,21 +214,22 @@ class GlobalAISettingsDialog(QDialog):
         layout.addLayout(h_bottom)
 
     def _on_toggle_show_key(self, checked: bool):
-        self.txt_api_key.setEchoMode(
-            QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
-        )
+        mode = QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+        self.txt_openai_key.setEchoMode(mode)
+        self.txt_api_key.setEchoMode(mode)
 
     def _load_current_values(self):
-        env_cfg = load_gemini_env()
-        key = env_cfg.get("GEMINI_API_KEY", "")
-        self.txt_api_key.setText(key)
-        if key:
-            self.lbl_key_status.setText(
-                f"✅ API 키가 설정되어 있습니다. (모델: {env_cfg.get('GEMINI_MODEL', 'gemini-3.1-flash-lite')})"
-            )
+        env_cfg = load_ai_env()
+        oa_key = (env_cfg.get("OPENAI_API_KEY") or "").strip()
+        gm_key = (env_cfg.get("GEMINI_API_KEY") or "").strip()
+        self.txt_openai_key.setText(oa_key)
+        self.txt_api_key.setText(gm_key)
+        if oa_key or gm_key:
+            summary = AIGenerator(openai_api_key=oa_key, gemini_api_key=gm_key).get_active_summary()
+            self.lbl_key_status.setText(f"✅ AI 엔진 활성: {summary}")
             self.lbl_key_status.setStyleSheet("color: #16a34a; font-size: 12px; font-weight: bold;")
         else:
-            self.lbl_key_status.setText("⚠️ 아직 API 키가 입력되지 않았습니다. 위 칸에 키를 입력해 주세요.")
+            self.lbl_key_status.setText("⚠️ 아직 API 키가 입력되지 않았습니다. OpenAI 또는 Gemini 키를 입력해 주세요.")
             self.lbl_key_status.setStyleSheet("color: #dc2626; font-size: 12px; font-weight: bold;")
 
         common_cfg = load_common_settings()
@@ -235,21 +248,23 @@ class GlobalAISettingsDialog(QDialog):
         QDesktopServices.openUrl(QUrl("https://kwanwon.github.io/TTS-Master/#api-guide"))
 
     def _on_test_api_key(self):
-        key = self.txt_api_key.text().strip()
-        if not key:
-            QMessageBox.warning(self, "API 키 확인", "먼저 Google Gemini API Key를 입력해 주세요.")
+        oa_key = self.txt_openai_key.text().strip()
+        gm_key = self.txt_api_key.text().strip()
+        if not oa_key and not gm_key:
+            QMessageBox.warning(self, "API 키 확인", "먼저 OpenAI 또는 Google Gemini API Key를 입력해 주세요.")
             return
 
         self.btn_test_key.setEnabled(False)
         self.btn_test_key.setText("확인 중...")
         try:
-            gen = AIGenerator(api_key=key)
+            gen = AIGenerator(openai_api_key=oa_key, gemini_api_key=gm_key)
             ok, msg = gen.test_connection()
             if ok:
-                save_gemini_api_key(key)
-                self.lbl_key_status.setText(f"✅ {msg}")
+                save_ai_env_keys(openai_api_key=oa_key, gemini_api_key=gm_key)
+                summary = gen.get_active_summary()
+                self.lbl_key_status.setText(f"✅ {summary}")
                 self.lbl_key_status.setStyleSheet("color: #16a34a; font-size: 12px; font-weight: bold;")
-                QMessageBox.information(self, "연결 성공", f"Google Gemini AI 엔진이 정상 연결되었습니다!\n\n{msg}")
+                QMessageBox.information(self, "연결 성공", f"AI 엔진이 정상 연결되었습니다!\n\n{msg}\n활성 구성: {summary}")
             else:
                 self.lbl_key_status.setText(f"❌ {msg}")
                 self.lbl_key_status.setStyleSheet("color: #dc2626; font-size: 12px; font-weight: bold;")
@@ -314,9 +329,9 @@ class GlobalAISettingsDialog(QDialog):
         self.txt_common_info.clear()
 
     def _on_save_and_close(self):
-        key = self.txt_api_key.text().strip()
-        if key:
-            save_gemini_api_key(key)
+        oa_key = self.txt_openai_key.text().strip()
+        gm_key = self.txt_api_key.text().strip()
+        save_ai_env_keys(openai_api_key=oa_key, gemini_api_key=gm_key)
 
         save_common_settings({
             "gdrive_url": self.txt_gdrive_url.text().strip(),

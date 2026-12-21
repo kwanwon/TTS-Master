@@ -65,6 +65,7 @@ from core.shuttle_run_engine import ShuttleRunEngine
 from core.ai_generator import (
     AIGenerator,
     fetch_text_from_url,
+    has_any_ai_key,
     load_common_settings,
     load_gemini_env,
 )
@@ -779,7 +780,7 @@ class JumpRopeCurriculumAIWorker(QThread):
     def run(self):
         try:
             env = load_gemini_env()
-            has_key = bool((env.get("GEMINI_API_KEY") or "").strip())
+            has_key = has_any_ai_key(env)
             if has_key:
                 try:
                     gen = AIGenerator()
@@ -2462,11 +2463,11 @@ class JumpRopeTab(QWidget):
             QMessageBox.information(self, "선택된 동작 없음", "최소 1개 이상의 동작을 체크해 주세요.")
             return
         env = load_gemini_env()
-        if not (env.get("GEMINI_API_KEY") or "").strip():
+        if not has_any_ai_key(env):
             QMessageBox.information(
                 self,
-                "Gemini API 키 필요",
-                "한글 수정본에 맞춰 영어 구령을 AI로 재작성하려면 상단 [⚙️ AI·수련자료 통합 설정]에서 Gemini API 키를 입력해 주세요.",
+                "AI API 키 필요",
+                "한글 수정본에 맞춰 영어 구령을 AI로 재작성하려면 상단 [⚙️ AI·수련자료 통합 설정]에서 OpenAI 또는 Gemini API 키를 입력해 주세요.",
             )
             return
         prompt = compose_hangul_jamo(self.txt_ai_prompt.toPlainText().strip())

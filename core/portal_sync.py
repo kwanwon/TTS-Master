@@ -15,8 +15,11 @@ from urllib.parse import urlparse
 import requests
 
 from core.ai_generator import (
+    detect_key_provider,
+    load_ai_env,
     load_common_settings,
     load_gemini_env,
+    save_ai_env_keys,
     save_common_settings,
     save_gemini_api_key,
 )
@@ -120,10 +123,10 @@ def push_settings_only(
     """Pushes local Gemini API key and common dojo notes to the user's encrypted cloud settings."""
     base_url = (portal_url or get_portal_url()).rstrip("/")
     headers = _get_desktop_headers(serial_override)
-    gemini_cfg = load_gemini_env()
+    ai_cfg = load_ai_env()
     common_cfg = load_common_settings()
     payload = {
-        "gemini_api_key": (gemini_cfg.get("GEMINI_API_KEY") or "").strip(),
+        "gemini_api_key": (ai_cfg.get("OPENAI_API_KEY") or ai_cfg.get("GEMINI_API_KEY") or "").strip(),
         "gdrive_url": (common_cfg.get("gdrive_url") or "").strip(),
         "common_info": (common_cfg.get("common_info") or "").strip(),
     }
@@ -350,9 +353,14 @@ def pull_from_portal(
             if s_resp.ok:
                 remote_cfg = s_resp.json()
                 remote_key = (remote_cfg.get("gemini_api_key") or "").strip()
-                cur_local_key = (load_gemini_env().get("GEMINI_API_KEY") or "").strip()
-                if remote_key and not cur_local_key:
-                    save_gemini_api_key(remote_key)
+                if remote_key:
+                    local_env = load_ai_env()
+                    if detect_key_provider(remote_key) == "openai":
+                        if not (local_env.get("OPENAI_API_KEY") or "").strip():
+                            save_ai_env_keys(openai_api_key=remote_key)
+                    else:
+                        if not (local_env.get("GEMINI_API_KEY") or "").strip():
+                            save_gemini_api_key(remote_key)
                 cur_common = load_common_settings()
                 changed = False
                 if remote_cfg.get("gdrive_url") and not cur_common.get("gdrive_url"):

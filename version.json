@@ -1,6 +1,6 @@
 {
-  "version": "1.9.46",
-  "release_date": "2026-12-16",
+  "version": "1.9.47",
+  "release_date": "2026-12-21",
   "app_name": "AIMaster_TTS",
-  "description": "8박자 시작위치·준비 멘트, 트랙 전체 드래그·시작위치 지정, 음악줄넘기 템플릿·92종목 선택 도감 추가"
+  "description": "OpenAI·Gemini 자동 분기 AI 엔진 업그레이드 (gpt-6-luna / gpt-6.1-terra / gemini-3.5-flash-lite / gemini-helium) 및 비용·성능 최적화"
 }
