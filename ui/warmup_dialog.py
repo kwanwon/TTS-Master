@@ -22,7 +22,7 @@ from PyQt6.QtWidgets import (
     QRadioButton, QButtonGroup, QSlider, QCheckBox, QFileDialog, QMessageBox,
     QComboBox, QProgressBar, QGroupBox, QScrollArea, QWidget, QLineEdit,
     QTextEdit, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QApplication, QInputDialog, QFrame
+    QApplication, QInputDialog, QFrame, QSpinBox
 )
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
 
@@ -42,6 +42,11 @@ from core.warmup_engine import (
     WARMUP_SECTIONS,
     COUNT_TYPE_LABELS,
     LEGACY_COUNT_TYPE_MAP,
+    DEFAULT_REPS_COUNT,
+    REP_BASED_COUNT_TYPES,
+    FOURTH_BEAT_MODES,
+    FOURTH_BEAT_COUNT_TYPES,
+    get_repeat_count_spec,
     BODY_GROUP_LABELS,
     CONDITIONING_RECOVERY_MODES,
     MASTER_MOVEMENTS,
@@ -102,6 +107,37 @@ def _safe_fs_name(name: str, fallback: str = "item") -> str:
     clean = re.sub(r'[\\/:*?"<>|\r\n]+', "_", (name or "").strip())
     clean = re.sub(r"\s+", "_", clean).strip("._ ")
     return (clean[:36] if clean else fallback)
+
+
+class _NoWheelSpinBox(QSpinBox):
+    """SpinBox that ignores mouse wheel events so scrolling the dialog never changes values accidentally."""
+
+    def wheelEvent(self, event):
+        event.ignore()
+
+
+def _apply_fourth_btn_style(btn: QPushButton, students_only: bool) -> None:
+    if students_only:
+        btn.setText("🙋회원")
+        btn.setToolTip("봇은 하나·둘·셋만 하고 4번째 숫자(하나~열)는 아이들(회원)만 외치기 · 클릭 시 '봇 함께'로 전환")
+        btn.setStyleSheet(
+            "QPushButton { background-color: #2563eb; color: white; font-weight: bold; "
+            "border: 1px solid #1d4ed8; border-radius: 4px; padding: 2px 4px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #1d4ed8; }"
+        )
+    else:
+        dark = _is_dark_theme()
+        btn.setText("🤖함께")
+        btn.setToolTip("봇이 4번째 숫자(하나~열)까지 함께 구령 · 클릭 시 '아이들만'으로 전환")
+        btn.setStyleSheet(
+            "QPushButton { background-color: #334155; color: #f8fafc; font-weight: bold; "
+            "border: 1px solid #64748b; border-radius: 4px; padding: 2px 4px; font-size: 11px; }"
+            "QPushButton:hover { background-color: #475569; }"
+            if dark
+            else "QPushButton { background-color: #f1f5f9; color: #1e293b; font-weight: bold; "
+                 "border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px 4px; font-size: 11px; }"
+                 "QPushButton:hover { background-color: #e2e8f0; }"
+        )
 
 
 class WarmupSynthThread(QThread):
@@ -731,17 +767,26 @@ class MovementEditDialog(QDialog):
         mov: Dict[str, Any],
         current_lang: str = "en_2",
         sport_type: str = "hapkido",
+        default_reps: int = DEFAULT_REPS_COUNT,
+        default_fourth_beat: str = "with_bot",
         parent=None,
     ):
         super().__init__(parent)
         self._mov = copy.deepcopy(mov)
         self._sport_type = sport_type
+        self._default_reps = max(1, min(50, int(default_reps or DEFAULT_REPS_COUNT)))
+        self._default_fourth_beat = (
+            default_fourth_beat if default_fourth_beat in FOURTH_BEAT_MODES else "with_bot"
+        )
         self._en_tiers = ["en_1", "en_2", "en_3", "en_only_1", "en_only_2", "en_4", "en_5", "en_6"]
         norm_lang = normalize_lang_code(current_lang)
         self._active_tier = norm_lang if norm_lang in self._en_tiers else "en_2"
+        raw_ct = self._mov.get("count_type", "8count_x2")
+        norm_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+        self._last_count_family = get_repeat_count_spec(norm_ct, default_reps=self._default_reps)["family"]
 
         self.setWindowTitle("✏️ 동작 상세 편집 (한글 · 영어 · 구령 박자)")
-        self.resize(620, 560)
+        self.resize(620, 580)
         self._init_ui()
         self._load_tier_fields(self._active_tier)
 
@@ -784,10 +829,35 @@ class MovementEditDialog(QDialog):
         self.combo_count = QComboBox()
         for ck, clabel in COUNT_TYPE_LABELS.items():
             self.combo_count.addItem(clabel, ck)
-        ct_idx = self.combo_count.findData(self._mov.get("count_type", "8count_x2"))
-        if ct_idx >= 0:
-            self.combo_count.setCurrentIndex(ct_idx)
+        raw_ct = self._mov.get("count_type", "8count_x2")
+        norm_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+        ct_idx = self.combo_count.findData(norm_ct)
+        self.combo_count.setCurrentIndex(ct_idx if ct_idx >= 0 else 0)
+        self.combo_count.currentIndexChanged.connect(self._on_edit_count_type_changed)
         grid.addWidget(self.combo_count, 4, 1)
+
+        grid.addWidget(QLabel("<b>반복 횟수 / 유지초:</b>"), 5, 0)
+        row_rep = QHBoxLayout()
+        self.spin_repeat = _NoWheelSpinBox()
+        self.spin_repeat.setMinimumWidth(90)
+        self.lbl_repeat_hint = QLabel("")
+        self.lbl_repeat_hint.setStyleSheet(
+            f"color: {'#cbd5e1' if _is_dark_theme() else '#475569'}; font-size: 12px;"
+        )
+        row_rep.addWidget(self.spin_repeat)
+        row_rep.addWidget(self.lbl_repeat_hint, 1)
+        grid.addLayout(row_rep, 5, 1)
+
+        grid.addWidget(QLabel("<b>4번째 구령 방식:</b>"), 6, 0)
+        self.combo_fourth_beat = QComboBox()
+        for fk, flabel in FOURTH_BEAT_MODES.items():
+            self.combo_fourth_beat.addItem(flabel, fk)
+        cur_fb = self._mov.get("fourth_beat_mode") or self._default_fourth_beat
+        fb_idx = self.combo_fourth_beat.findData(cur_fb if cur_fb in FOURTH_BEAT_MODES else "with_bot")
+        if fb_idx >= 0:
+            self.combo_fourth_beat.setCurrentIndex(fb_idx)
+        grid.addWidget(self.combo_fourth_beat, 6, 1)
+        self._sync_repeat_spinbox(preserve_value=True)
 
         layout.addWidget(grp_meta)
 
@@ -921,13 +991,71 @@ class MovementEditDialog(QDialog):
         self.lbl_edit_status.setText(f"⚠️ AI 변환 실패: {err}")
         QMessageBox.warning(self, "AI 변환 오류", f"영어 지시어 변환 중 오류가 발생했습니다:\n{err}")
 
+    def _sync_repeat_spinbox(self, preserve_value: bool = False):
+        ct = self.combo_count.currentData() or "8count_x2"
+        norm_ct = LEGACY_COUNT_TYPE_MAP.get(ct, ct)
+        if hasattr(self, "combo_fourth_beat") and self.combo_fourth_beat is not None:
+            is_fb = norm_ct in FOURTH_BEAT_COUNT_TYPES
+            self.combo_fourth_beat.setEnabled(is_fb)
+            if not is_fb:
+                self.combo_fourth_beat.setToolTip("3회 반복 1회 · 4박자 반복에서만 사용합니다.")
+            else:
+                self.combo_fourth_beat.setToolTip("하나·둘·셋 뒤 4번째 숫자(하나~열)를 봇이 같이 할지 비워둘지 선택합니다.")
+        spec = get_repeat_count_spec(ct, default_reps=self._default_reps)
+        self._last_count_family = spec["family"]
+        if not spec["customizable"]:
+            self.spin_repeat.setEnabled(False)
+            self.spin_repeat.setRange(0, 0)
+            self.spin_repeat.setValue(0)
+            self.spin_repeat.setSuffix("")
+            self.lbl_repeat_hint.setText("이 구령 방식은 고정 패턴입니다.")
+            return
+
+        self.spin_repeat.setEnabled(True)
+        self.spin_repeat.setRange(spec["min"], spec["max"])
+        self.spin_repeat.setSuffix(spec["unit"])
+        raw_val = self._mov.get("repeat_count") if preserve_value else None
+        try:
+            init_val = int(raw_val) if raw_val is not None else 0
+        except (TypeError, ValueError):
+            init_val = 0
+        target_val = init_val if init_val > 0 else spec["default"]
+        target_val = max(spec["min"], min(spec["max"], target_val))
+        self.spin_repeat.setValue(target_val)
+        unit_desc = "초 유지" if spec["unit"] == "초" else f"회 반복 (기본 {spec['default']}{spec['unit']})"
+        self.lbl_repeat_hint.setText(f"{spec['min']}~{spec['max']}{spec['unit']} 커스텀 · {unit_desc}")
+
+    def _on_edit_count_type_changed(self):
+        ct = self.combo_count.currentData() or "8count_x2"
+        spec = get_repeat_count_spec(ct, default_reps=self._default_reps)
+        if spec["customizable"] and spec["family"] == self._last_count_family and self.spin_repeat.isEnabled():
+            cur_val = self.spin_repeat.value()
+            self.spin_repeat.setRange(spec["min"], spec["max"])
+            self.spin_repeat.setSuffix(spec["unit"])
+            self.spin_repeat.setValue(max(spec["min"], min(spec["max"], cur_val)))
+            self._last_count_family = spec["family"]
+            return
+        self._sync_repeat_spinbox(preserve_value=False)
+
     def _on_accept(self):
         self._save_active_tier_to_buffer()
         self._mov["name_kr"] = self.ed_name_kr.text().strip() or self._mov.get("name_kr", "")
         self._mov["name_en"] = self.ed_name_en.text().strip() or self._mov.get("name_en", "")
         self._mov["section"] = self.combo_sec.currentData() or self._mov.get("section", "sec1_warmup")
         self._mov["body_group"] = self.combo_body_group.currentData() or self._mov.get("body_group", "general")
-        self._mov["count_type"] = self.combo_count.currentData() or self._mov.get("count_type", "8count_x2")
+        ct = self.combo_count.currentData() or self._mov.get("count_type", "8count_x2")
+        self._mov["count_type"] = ct
+        spec = get_repeat_count_spec(ct, default_reps=self._default_reps)
+        if spec["customizable"]:
+            self._mov["repeat_count"] = max(spec["min"], min(spec["max"], int(self.spin_repeat.value())))
+        else:
+            self._mov.pop("repeat_count", None)
+        norm_ct = LEGACY_COUNT_TYPE_MAP.get(ct, ct)
+        if norm_ct in FOURTH_BEAT_COUNT_TYPES and hasattr(self, "combo_fourth_beat"):
+            fb_val = self.combo_fourth_beat.currentData()
+            self._mov["fourth_beat_mode"] = fb_val if fb_val in FOURTH_BEAT_MODES else "with_bot"
+        else:
+            self._mov.pop("fourth_beat_mode", None)
         self._mov["instruction_kr"] = self.ed_inst_kr.text().strip()
         self._mov["short_cue_kr"] = self.ed_short_kr.text().strip()
         self.accept()
@@ -1168,6 +1296,10 @@ class WarmupDialog(QDialog):
             "padding: 4px 10px; border: 1px solid #fca5a5; border-radius: 5px; }"
             "QPushButton:hover { background-color: #fecaca; }"
         )
+        self.btn_preview_warmup.setToolTip("준비운동 8박자 구령 1개 동작만 미리듣기")
+        self.btn_preview_3x1.setToolTip("3회 반복 1회 구령만 짧게 미리듣기 (최대 3회 샘플)")
+        self.btn_preview_cond.setToolTip("기초체력 1개 동작 + 호흡·다리털기만 미리듣기")
+        self.btn_preview_template.setToolTip("시작·종료 멘트 + 대표 2개 동작 짧은 예시 미리듣기")
         self.btn_preview_warmup.clicked.connect(lambda: self.preview_sample("warmup"))
         self.btn_preview_3x1.clicked.connect(lambda: self.preview_sample("reps_3x1"))
         self.btn_preview_cond.clicked.connect(lambda: self.preview_sample("conditioning"))
@@ -1262,8 +1394,36 @@ class WarmupDialog(QDialog):
         self.combo_3x1_sec.setCurrentIndex(1)
         self.combo_3x1_sec.currentIndexChanged.connect(self._on_beat_sec_changed)
         row_beat_sec.addWidget(self.combo_3x1_sec)
+        row_beat_sec.addSpacing(12)
+
+        row_beat_sec.addWidget(QLabel("<b>🔁 기본 횟수:</b>"))
+        self.spin_default_reps = _NoWheelSpinBox()
+        self.spin_default_reps.setRange(1, 50)
+        self.spin_default_reps.setValue(DEFAULT_REPS_COUNT)
+        self.spin_default_reps.setSuffix("회")
+        self.spin_default_reps.setFixedWidth(74)
+        self.spin_default_reps.setToolTip(
+            "3회 반복 1회 및 횟수형 기초체력 동작의 기본 반복 횟수입니다.\n"
+            "개별 동작마다 다른 횟수를 주려면 아래 [상세 수정] 표의 '횟수/초' 칸에서 커스텀하세요."
+        )
+        self.spin_default_reps.valueChanged.connect(self._on_default_reps_changed)
+        row_beat_sec.addWidget(self.spin_default_reps)
         row_beat_sec.addStretch()
         l_opt.addLayout(row_beat_sec)
+
+        row_fourth_beat = QHBoxLayout()
+        row_fourth_beat.addWidget(QLabel("<b>🙋 4번째 구령(하나~열):</b>"))
+        self.combo_fourth_beat = QComboBox()
+        for fk, flabel in FOURTH_BEAT_MODES.items():
+            self.combo_fourth_beat.addItem(flabel, fk)
+        self.combo_fourth_beat.currentIndexChanged.connect(self._on_fourth_beat_mode_changed)
+        row_fourth_beat.addWidget(self.combo_fourth_beat)
+        lbl_fb_hint = QLabel("(3회반복1회·4박자 반복 적용 · 상세 수정에서 동작별 개별 설정 가능)")
+        lbl_fb_hint.setStyleSheet(
+            f"color: {'#cbd5e1' if dark else '#475569'}; font-size: 12px;"
+        )
+        row_fourth_beat.addWidget(lbl_fb_hint, 1)
+        l_opt.addLayout(row_fourth_beat)
 
         row_cond_rec = QHBoxLayout()
         row_cond_rec.addWidget(QLabel("<b>😮‍💨 기초체력 숨돌리기:</b>"))
@@ -1377,14 +1537,15 @@ class WarmupDialog(QDialog):
         l_tbl = QVBoxLayout(grp_tbl)
 
         self.table_moves = QTableWidget()
-        self.table_moves.setColumnCount(6)
-        self.table_moves.setHorizontalHeaderLabels(["선택", "코스", "동작 명칭", "사범 지도 멘트", "구령 방식", "편집"])
+        self.table_moves.setColumnCount(7)
+        self.table_moves.setHorizontalHeaderLabels(["선택", "코스", "동작 명칭", "사범 지도 멘트", "구령 방식", "횟수/응답", "편집"])
         self.table_moves.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table_moves.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.horizontalHeader().setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        self.table_moves.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
         self.table_moves.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table_moves.setMinimumHeight(230)
         self.table_moves.itemChanged.connect(self._on_table_item_changed)
@@ -1733,6 +1894,63 @@ class WarmupDialog(QDialog):
             return float(val) if val is not None else 0.6
         return 0.6
 
+    def get_default_reps_count(self) -> int:
+        if hasattr(self, "spin_default_reps") and self.spin_default_reps is not None:
+            return max(1, min(50, int(self.spin_default_reps.value())))
+        return DEFAULT_REPS_COUNT
+
+    def _on_default_reps_changed(self, val: int):
+        if self._updating_ui:
+            return
+        new_reps = max(1, min(50, int(val)))
+        self._updating_ui = True
+        try:
+            for r_idx, mov in enumerate(self.current_movements):
+                raw_ct = mov.get("count_type", "8count_x2")
+                norm_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+                if norm_ct in REP_BASED_COUNT_TYPES:
+                    mov["repeat_count"] = new_reps
+                    w = self.table_moves.cellWidget(r_idx, 5)
+                    sp = w if isinstance(w, QSpinBox) else getattr(w, "_spin", None)
+                    if isinstance(sp, QSpinBox):
+                        sp.blockSignals(True)
+                        sp.setValue(max(sp.minimum(), min(sp.maximum(), new_reps)))
+                        sp.blockSignals(False)
+        finally:
+            self._updating_ui = False
+        self._update_summary_label()
+        self._autosave_state()
+
+    def get_fourth_beat_mode(self) -> str:
+        if hasattr(self, "combo_fourth_beat") and self.combo_fourth_beat is not None:
+            val = self.combo_fourth_beat.currentData()
+            if val in FOURTH_BEAT_MODES:
+                return val
+        return "with_bot"
+
+    def _on_fourth_beat_mode_changed(self):
+        if self._updating_ui:
+            return
+        mode = self.get_fourth_beat_mode()
+        is_students = (mode == "students_only")
+        self._updating_ui = True
+        try:
+            for r_idx, mov in enumerate(self.current_movements):
+                raw_ct = mov.get("count_type", "8count_x2")
+                norm_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+                if norm_ct in FOURTH_BEAT_COUNT_TYPES:
+                    mov["fourth_beat_mode"] = mode
+                    w = self.table_moves.cellWidget(r_idx, 5)
+                    btn = getattr(w, "_btn_fourth", None)
+                    if isinstance(btn, QPushButton):
+                        btn.blockSignals(True)
+                        btn.setChecked(is_students)
+                        _apply_fourth_btn_style(btn, is_students)
+                        btn.blockSignals(False)
+        finally:
+            self._updating_ui = False
+        self._autosave_state()
+
     def _on_beat_sec_changed(self):
         if self._updating_ui:
             return
@@ -1823,6 +2041,8 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "default_reps_count": self.get_default_reps_count(),
+            "fourth_beat_mode": self.get_fourth_beat_mode(),
             "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
@@ -1857,6 +2077,14 @@ class WarmupDialog(QDialog):
             return
         self.pattern_manager.clear_autosave()
         self._active_pattern_name = ""
+        if hasattr(self, "spin_default_reps") and self.spin_default_reps is not None:
+            self._updating_ui = True
+            self.spin_default_reps.setValue(DEFAULT_REPS_COUNT)
+            if hasattr(self, "combo_fourth_beat") and self.combo_fourth_beat is not None:
+                fb_idx = self.combo_fourth_beat.findData("with_bot")
+                if fb_idx >= 0:
+                    self.combo_fourth_beat.setCurrentIndex(fb_idx)
+            self._updating_ui = False
         self.apply_sport_mode(self.get_current_sport(), load_default_preset=True)
         self.refresh_patterns_combo()
         self.lbl_status.setText("🔄 기본 권장 코스로 초기화되었습니다.")
@@ -1986,6 +2214,18 @@ class WarmupDialog(QDialog):
                     self.combo_3x1_sec.setCurrentIndex(i)
                     break
 
+            if hasattr(self, "spin_default_reps") and self.spin_default_reps is not None:
+                try:
+                    def_reps = int(data.get("default_reps_count", DEFAULT_REPS_COUNT) or DEFAULT_REPS_COUNT)
+                except (TypeError, ValueError):
+                    def_reps = DEFAULT_REPS_COUNT
+                self.spin_default_reps.setValue(max(1, min(50, def_reps)))
+
+            if hasattr(self, "combo_fourth_beat") and self.combo_fourth_beat is not None:
+                fb_mode = data.get("fourth_beat_mode", "with_bot")
+                fb_idx = self.combo_fourth_beat.findData(fb_mode if fb_mode in FOURTH_BEAT_MODES else "with_bot")
+                self.combo_fourth_beat.setCurrentIndex(fb_idx if fb_idx >= 0 else 0)
+
             if hasattr(self, "combo_cond_recovery"):
                 rec_mode = data.get("conditioning_recovery_mode", "guide")
                 r_idx = self.combo_cond_recovery.findData(rec_mode)
@@ -2084,7 +2324,10 @@ class WarmupDialog(QDialog):
                 ct_combo.currentIndexChanged.connect(lambda _, r=row_idx, cb=ct_combo: self._on_row_count_changed(r, cb))
                 self.table_moves.setCellWidget(row_idx, 4, ct_combo)
 
-                # Col 5: 개별 미리듣기(▶) + 한글·영어 수정(✏️) 버튼
+                # Col 5: 횟수/초 커스텀 스핀박스
+                self._set_row_repeat_widget(row_idx)
+
+                # Col 6: 개별 미리듣기(▶) + 한글·영어 수정(✏️) 버튼
                 act_widget = QWidget()
                 act_layout = QHBoxLayout(act_widget)
                 act_layout.setContentsMargins(2, 0, 2, 0)
@@ -2110,12 +2353,85 @@ class WarmupDialog(QDialog):
 
                 act_layout.addWidget(btn_play)
                 act_layout.addWidget(btn_edit)
-                self.table_moves.setCellWidget(row_idx, 5, act_widget)
+                self.table_moves.setCellWidget(row_idx, 6, act_widget)
 
             self.table_moves.blockSignals(False)
         finally:
             self._updating_ui = False
         self._update_summary_label()
+
+    def _set_row_repeat_widget(self, row: int):
+        if not (0 <= row < len(self.current_movements)):
+            return
+        mov = self.current_movements[row]
+        raw_ct = mov.get("count_type", "8count_x2")
+        norm_ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+        spec = get_repeat_count_spec(raw_ct, default_reps=self.get_default_reps_count())
+        if not spec["customizable"]:
+            lbl = QLabel("-")
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setStyleSheet(
+                f"color: {'#94a3b8' if _is_dark_theme() else '#64748b'}; background-color: transparent;"
+            )
+            self.table_moves.setCellWidget(row, 5, lbl)
+            return
+
+        sp = _NoWheelSpinBox()
+        sp.setRange(spec["min"], spec["max"])
+        sp.setSuffix(spec["unit"])
+        sp.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        try:
+            cur_val = int(mov.get("repeat_count")) if mov.get("repeat_count") is not None else 0
+        except (TypeError, ValueError):
+            cur_val = 0
+        target_val = max(spec["min"], min(spec["max"], cur_val if cur_val > 0 else spec["default"]))
+        sp.blockSignals(True)
+        sp.setValue(target_val)
+        sp.blockSignals(False)
+        sp.setToolTip(f"{spec['min']}~{spec['max']}{spec['unit']} 커스텀 (기본 {spec['default']}{spec['unit']})")
+        sp.valueChanged.connect(lambda val, r=row: self._on_row_repeat_changed(r, val))
+
+        if norm_ct in FOURTH_BEAT_COUNT_TYPES:
+            sp.setFixedWidth(64)
+            eff_fb = mov.get("fourth_beat_mode") or self.get_fourth_beat_mode()
+            is_students = (eff_fb == "students_only")
+            btn_mode = QPushButton()
+            btn_mode.setCheckable(True)
+            btn_mode.setFixedWidth(50)
+            btn_mode.setChecked(is_students)
+            _apply_fourth_btn_style(btn_mode, is_students)
+            btn_mode.toggled.connect(
+                lambda checked, r=row, b=btn_mode: self._on_row_fourth_beat_toggled(r, checked, b)
+            )
+            container = QWidget()
+            container.setStyleSheet("background-color: transparent;")
+            lay = QHBoxLayout(container)
+            lay.setContentsMargins(2, 0, 2, 0)
+            lay.setSpacing(3)
+            lay.addWidget(sp)
+            lay.addWidget(btn_mode)
+            container._spin = sp
+            container._btn_fourth = btn_mode
+            self.table_moves.setCellWidget(row, 5, container)
+        else:
+            sp.setFixedWidth(72)
+            self.table_moves.setCellWidget(row, 5, sp)
+
+    def _on_row_fourth_beat_toggled(self, row: int, checked: bool, btn: QPushButton):
+        _apply_fourth_btn_style(btn, checked)
+        if self._updating_ui or not (0 <= row < len(self.current_movements)):
+            return
+        self.current_movements[row]["fourth_beat_mode"] = "students_only" if checked else "with_bot"
+        self._set_preset_custom()
+        self._autosave_state()
+
+    def _on_row_repeat_changed(self, row: int, val: int):
+        if self._updating_ui or not (0 <= row < len(self.current_movements)):
+            return
+        self.current_movements[row]["repeat_count"] = int(val)
+        self._set_preset_custom()
+        self._update_summary_label()
+        self._autosave_state()
 
     def edit_movement_at_row(self, row: int):
         if not (0 <= row < len(self.current_movements)):
@@ -2125,6 +2441,8 @@ class WarmupDialog(QDialog):
             self.current_movements[row],
             current_lang=self.get_current_lang(),
             sport_type=self.get_current_sport(),
+            default_reps=self.get_default_reps_count(),
+            default_fourth_beat=self.get_fourth_beat_mode(),
             parent=self,
         )
         if dlg.exec():
@@ -2147,7 +2465,36 @@ class WarmupDialog(QDialog):
     def _on_row_count_changed(self, row: int, combo: QComboBox):
         if self._updating_ui or not (0 <= row < len(self.current_movements)):
             return
-        self.current_movements[row]["count_type"] = combo.currentData()
+        mov = self.current_movements[row]
+        old_ct = mov.get("count_type", "8count_x2")
+        new_ct = combo.currentData() or "8count_x2"
+        def_reps = self.get_default_reps_count()
+        old_spec = get_repeat_count_spec(old_ct, default_reps=def_reps)
+        new_spec = get_repeat_count_spec(new_ct, default_reps=def_reps)
+        mov["count_type"] = new_ct
+
+        if not new_spec["customizable"]:
+            mov.pop("repeat_count", None)
+        else:
+            try:
+                cur_rc = int(mov.get("repeat_count")) if mov.get("repeat_count") is not None else 0
+            except (TypeError, ValueError):
+                cur_rc = 0
+            if old_spec["family"] != new_spec["family"] or cur_rc <= 0:
+                mov["repeat_count"] = new_spec["default"]
+            else:
+                mov["repeat_count"] = max(new_spec["min"], min(new_spec["max"], cur_rc))
+
+        norm_new_ct = LEGACY_COUNT_TYPE_MAP.get(new_ct, new_ct)
+        if norm_new_ct not in FOURTH_BEAT_COUNT_TYPES:
+            mov.pop("fourth_beat_mode", None)
+
+        self._updating_ui = True
+        try:
+            self._set_row_repeat_widget(row)
+        finally:
+            self._updating_ui = False
+
         self._set_preset_custom()
         self._update_summary_label()
         self._autosave_state()
@@ -2155,6 +2502,7 @@ class WarmupDialog(QDialog):
     def save_table_changes_to_memory(self):
         lang = self.get_current_lang()
         mode = self.combo_coaching_mode.currentData() or "detailed"
+        def_reps = self.get_default_reps_count()
         for row in range(self.table_moves.rowCount()):
             if row >= len(self.current_movements):
                 break
@@ -2162,6 +2510,7 @@ class WarmupDialog(QDialog):
             name_item = self.table_moves.item(row, 2)
             cue_item = self.table_moves.item(row, 3)
             ct_widget = self.table_moves.cellWidget(row, 4)
+            rep_widget = self.table_moves.cellWidget(row, 5)
 
             if chk_item:
                 self.current_movements[row]["enabled"] = chk_item.checkState() == Qt.CheckState.Checked
@@ -2174,12 +2523,32 @@ class WarmupDialog(QDialog):
             )
             if isinstance(ct_widget, QComboBox):
                 self.current_movements[row]["count_type"] = ct_widget.currentData()
+            ct_val = self.current_movements[row].get("count_type", "8count_x2")
+            norm_ct_val = LEGACY_COUNT_TYPE_MAP.get(ct_val, ct_val)
+            spec = get_repeat_count_spec(ct_val, default_reps=def_reps)
+            sp = rep_widget if isinstance(rep_widget, QSpinBox) else getattr(rep_widget, "_spin", None)
+            if isinstance(sp, QSpinBox) and spec["customizable"]:
+                self.current_movements[row]["repeat_count"] = max(
+                    spec["min"], min(spec["max"], int(sp.value()))
+                )
+            elif not spec["customizable"]:
+                self.current_movements[row].pop("repeat_count", None)
+            btn_f = getattr(rep_widget, "_btn_fourth", None)
+            if norm_ct_val in FOURTH_BEAT_COUNT_TYPES and isinstance(btn_f, QPushButton):
+                self.current_movements[row]["fourth_beat_mode"] = (
+                    "students_only" if btn_f.isChecked() else "with_bot"
+                )
+            elif norm_ct_val not in FOURTH_BEAT_COUNT_TYPES:
+                self.current_movements[row].pop("fourth_beat_mode", None)
 
     def _update_summary_label(self):
         enabled = [m for m in self.current_movements if m.get("enabled", True)]
         est_sec = 0.0
         b8 = self.get_beat_8count_sec()
         b3 = self.get_beat_3x1_sec()
+        def_reps = self.get_default_reps_count()
+        bpm = max(45, min(140, self.slider_tempo.value()))
+        beat_interval = 60.0 / bpm
         fixed_8 = {
             "8count_x2_06": 0.60, "8count_x2_07": 0.70, "8count_x2_08": 0.80,
             "8count_x2_09": 0.90, "8count_x2_10": 1.00,
@@ -2193,27 +2562,39 @@ class WarmupDialog(QDialog):
         for m in enabled:
             raw_ct = m.get("count_type", "8count_x2")
             ct = LEGACY_COUNT_TYPE_MAP.get(raw_ct, raw_ct)
+            spec = get_repeat_count_spec(ct, default_reps=def_reps)
+            try:
+                rc_raw = int(m.get("repeat_count")) if m.get("repeat_count") is not None else 0
+            except (TypeError, ValueError):
+                rc_raw = 0
+            eff_cnt = (
+                max(spec["min"], min(spec["max"], rc_raw if rc_raw > 0 else spec["default"]))
+                if spec["customizable"]
+                else 0
+            )
             if ct == "cue_only":
                 est_sec += 4.5 + float(m.get("wait_after_sec", 0.0) or 0.0)
-            elif ct == "8count_x2":
-                est_sec += 5.0 + b8 * 16
+            elif ct in ("8count_x2", "8count_x1", "8count_x4", "forward_back_8count"):
+                est_sec += 5.0 + b8 * 8 * eff_cnt
             elif ct == "8count_both":
-                est_sec += 5.0 + b8 * 16 + 1.2
-            elif ct == "8count_x1":
-                est_sec += 4.8 + b8 * 8
+                est_sec += 5.0 + b8 * 16 * eff_cnt + 1.2
             elif ct in fixed_8:
-                est_sec += 5.0 + fixed_8[ct] * 16
-            elif ct == "8count_x4":
-                est_sec += 5.2 + b8 * 32
-            elif ct == "forward_back_8count":
-                est_sec += 5.2 + b8 * 16
+                est_sec += 5.0 + fixed_8[ct] * 8 * eff_cnt
             elif ct == "reps_3x1":
-                est_sec += 5.0 + b3 * 4
+                est_sec += 5.0 + b3 * 4 * eff_cnt
             elif ct in fixed_3:
-                est_sec += 5.0 + fixed_3[ct] * 4
+                est_sec += 5.0 + fixed_3[ct] * 4 * eff_cnt
+            elif ct in ("cadence_10reps", "reps_10"):
+                cad_step = max(0.42, min(0.62, beat_interval * 0.68))
+                est_sec += 5.0 + cad_step * 4 * eff_cnt
+            elif ct == "single_rep_10":
+                rep_step = max(1.5, beat_interval * 2.5)
+                est_sec += 5.0 + rep_step * eff_cnt
+            elif ct == "alternate_20reps":
+                alt_step = max(0.45, beat_interval * 0.85)
+                est_sec += 5.0 + alt_step * 2 * eff_cnt
             elif ct.startswith("hold_"):
-                h = 30.0 if "30s" in ct else (15.0 if "15s" in ct else 10.0)
-                est_sec += 4.0 + h
+                est_sec += 4.0 + float(eff_cnt)
             elif ct == "bridge_pattern":
                 est_sec += 24.0
             else:
@@ -2545,36 +2926,63 @@ class WarmupDialog(QDialog):
         self.save_table_changes_to_memory()
         m_dict = WarmupEngine.get_movement_dict()
         sport = self.get_current_sport()
+        def_reps = self.get_default_reps_count()
 
-        def _pick(mids: List[str]) -> List[Dict[str, Any]]:
-            out: List[Dict[str, Any]] = []
-            for mid in mids:
-                if mid in m_dict:
-                    mv = copy.deepcopy(m_dict[mid])
-                    mv["enabled"] = True
-                    out.append(mv)
-            return out
+        def _pick_one(mid: str, count_type: Optional[str] = None, repeat_count: Optional[int] = None) -> List[Dict[str, Any]]:
+            if mid not in m_dict:
+                return []
+            mv = copy.deepcopy(m_dict[mid])
+            mv["enabled"] = True
+            if count_type is not None:
+                mv["count_type"] = count_type
+            if repeat_count is not None:
+                mv["repeat_count"] = repeat_count
+            return [mv]
 
         if kind == "warmup":
-            mids = ["jr_wrist_ankle", "jr_knee_bounce"] if sport == "jump_rope" else [
-                "hk_neck_ud", "hk_neck_circle", "hk_knee_short_l", "hk_knee_short_r"
-            ]
-            self._start_preview(_pick(mids), "준비운동 8박자 예시", include_start_end=False, use_bgm=False)
+            mid = "jr_wrist_ankle" if sport == "jump_rope" else "hk_neck_ud"
+            self._start_preview(
+                _pick_one(mid, count_type="8count_x2", repeat_count=2),
+                "준비운동 8박자 미리듣기",
+                include_start_end=False,
+                use_bgm=False,
+                recovery_override="none",
+            )
         elif kind == "reps_3x1":
-            mids = ["hk_jumping_jack_3x1", "hk_burpee_3x1", "hk_lie_front_kick", "hk_lie_outer_kick"]
-            self._start_preview(_pick(mids), "3회 반복 1회 구령 예시", include_start_end=False, use_bgm=False)
+            sample_reps = min(3, def_reps)
+            fb_lbl = "아이들 응답" if self.get_fourth_beat_mode() == "students_only" else "봇 함께"
+            self._start_preview(
+                _pick_one("hk_jumping_jack_3x1", count_type="reps_3x1", repeat_count=sample_reps),
+                f"3회 반복 1회 구령 미리듣기 ({fb_lbl} · {sample_reps}회 샘플)",
+                include_start_end=False,
+                use_bgm=False,
+                recovery_override="none",
+            )
         elif kind == "conditioning":
-            mids = ["hk_jumping_jack_3x1", "hk_squat_jump_3x1"]
-            self._start_preview(_pick(mids), "기초체력+호흡·다리털기 예시", include_start_end=False, use_bgm=False)
+            sample_reps = min(2, def_reps)
+            self._start_preview(
+                _pick_one("hk_squat_jump_3x1", count_type="reps_3x1", repeat_count=sample_reps),
+                "기초체력+호흡 미리듣기",
+                include_start_end=False,
+                use_bgm=False,
+            )
         else:
             if sport == "jump_rope":
-                mids = ["jr_wrist_ankle", "jr_knee_bounce", "jr_calf_achilles_l", "jr_calf_achilles_r", "jr_breathing_cool"]
+                moves = (
+                    _pick_one("jr_wrist_ankle", count_type="8count_x1", repeat_count=1)
+                    + _pick_one("jr_breathing_cool")
+                )
             else:
-                mids = [
-                    "open_salute_flag", "hk_neck_ud", "hk_knee_bend",
-                    "hk_knee_short_l", "hk_knee_short_r", "hk_jumping_jack_3x1", "hk_lie_outer_kick",
-                ]
-            self._start_preview(_pick(mids), "기본 템플릿 예시", include_start_end=True, use_bgm=True)
+                moves = (
+                    _pick_one("hk_neck_ud", count_type="8count_x1", repeat_count=1)
+                    + _pick_one("hk_jumping_jack_3x1", count_type="reps_3x1", repeat_count=min(2, def_reps))
+                )
+            self._start_preview(
+                moves,
+                "기본 템플릿 예시 미리듣기",
+                include_start_end=True,
+                use_bgm=True,
+            )
 
     def preview_single_row(self, row: int):
         if not (0 <= row < len(self.current_movements)):
@@ -2595,12 +3003,19 @@ class WarmupDialog(QDialog):
         label: str,
         include_start_end: bool = False,
         use_bgm: bool = False,
+        recovery_override: Optional[str] = None,
     ):
         if not movements:
             QMessageBox.information(self, "미리듣기 안내", "재생할 동작이 없습니다.")
             return
+        if self._preview_thread is not None and self._preview_thread.isRunning():
+            self.lbl_status.setText("⏳ 이전 미리듣기를 생성 중입니다. 잠시만 기다려 주세요.")
+            return
         self.stop_preview()
 
+        eff_recovery = (
+            recovery_override if recovery_override is not None else self.get_conditioning_recovery_mode()
+        )
         params = {
             "sport_type": self.get_current_sport(),
             "language": self.get_current_lang(),
@@ -2609,7 +3024,9 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
-            "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
+            "default_reps_count": self.get_default_reps_count(),
+            "fourth_beat_mode": self.get_fourth_beat_mode(),
+            "conditioning_recovery_mode": eff_recovery,
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),
             "start_cue": self.txt_start_cue.text().strip(),
@@ -2729,6 +3146,8 @@ class WarmupDialog(QDialog):
             "tempo_bpm": self.slider_tempo.value(),
             "beat_8count_sec": self.get_beat_8count_sec(),
             "beat_3x1_sec": self.get_beat_3x1_sec(),
+            "default_reps_count": self.get_default_reps_count(),
+            "fourth_beat_mode": self.get_fourth_beat_mode(),
             "conditioning_recovery_mode": self.get_conditioning_recovery_mode(),
             "signal_type": self.combo_signal.currentData() or "next_voice",
             "voice_speaker": self.combo_speaker.currentText(),

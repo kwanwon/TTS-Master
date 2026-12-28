@@ -1,6 +1,6 @@
 {
-  "version": "1.9.47",
-  "release_date": "2026-12-21",
+  "version": "1.9.48",
+  "release_date": "2026-12-28",
   "app_name": "AIMaster_TTS",
-  "description": "OpenAI·Gemini 자동 분기 AI 엔진 업그레이드 (gpt-6-luna / gpt-6.1-terra / gemini-3.5-flash-lite / gemini-helium) 및 비용·성능 최적화"
+  "description": "준비운동 마법사 구령 미리듣기 버튼별 분리, 3회반복1회 기본 10회·커스텀 횟수, 4번째 구령 봇함께/아이들만 선택 지원"
 }

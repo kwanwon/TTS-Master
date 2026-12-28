@@ -1416,7 +1416,18 @@ class AIGenerator:
         Supports 6 language tiers (kr, en_1~en_5) and sport modes (hapkido, jump_rope).
         Returns dict: {"start_cue": str, "end_cue": str, "movements": list[dict]}
         """
-        from core.warmup_engine import normalize_lang_code, START_CUES, END_CUES, get_default_start_cue
+        from core.warmup_engine import (
+            normalize_lang_code,
+            START_CUES,
+            END_CUES,
+            get_default_start_cue,
+            COUNT_TYPE_LABELS,
+            LEGACY_COUNT_TYPE_MAP,
+            DEFAULT_REPS_COUNT,
+            FOURTH_BEAT_MODES,
+            FOURTH_BEAT_COUNT_TYPES,
+            get_repeat_count_spec,
+        )
 
         lg = normalize_lang_code(lang_mode)
         common_cfg = load_common_settings()
@@ -1488,10 +1499,11 @@ class AIGenerator:
 3. {sport_rule}
 4. refine_mode가 요청되거나 기존 표 목록이 주어진 경우, 사범님이 수정한 한글 동작 순서와 구성을 그대로 유지하면서 선택된 난이도({lg})의 영어 명칭과 멘트를 1:1로 완벽히 맞춰주세요.
 5. count_type은 반드시 다음 중 하나만 사용하세요:
-   "8count_x2", "8count_x2_normal", "8count_x2_slow", "8count_x4", "forward_back_8count", "cadence_10reps", "reps_3x1_fast", "reps_3x1", "reps_3x1_slow", "single_rep_10", "hold_10s", "hold_15s", "hold_30s", "bridge_pattern", "breathing", "cue_only"
+   {", ".join(f'"{k}"' for k in COUNT_TYPE_LABELS.keys())}
 6. section은 반드시 다음 중 하나만 사용하세요:
    "sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"
-7. JSON 문자열 값 내부에 큰따옴표(")를 중복으로 넣지 마세요.
+7. repeat_count는 선택 항목입니다. "reps_3x1" 계열, "cadence_10reps", "single_rep_10"은 기본 10회(1~50), 8박자 계열은 기본 세트 수, "hold_*"는 유지 초(5~120)를 넣을 수 있습니다.
+8. JSON 문자열 값 내부에 큰따옴표(")를 중복으로 넣지 마세요.
 
 [반드시 아래 JSON 객체 포맷으로만 응답하세요]
 {{
@@ -1506,6 +1518,7 @@ class AIGenerator:
       "instruction_lang": "선택된 난이도({lg})에 딱 맞춘 실제 사범 구령 멘트",
       "short_cue": "명칭만 빠르게 진행할 때의 짧은 구령",
       "count_type": "8count_x2",
+      "repeat_count": 10,
       "default_duration_sec": 16
     }}
   ]
@@ -1520,6 +1533,8 @@ class AIGenerator:
                     "name_kr": m.get("name_kr", ""),
                     "instruction_kr": m.get("instruction_kr", ""),
                     "count_type": m.get("count_type", "8count_x2"),
+                    "repeat_count": m.get("repeat_count"),
+                    "fourth_beat_mode": m.get("fourth_beat_mode"),
                 }
                 for m in existing_movements
             ]
@@ -1561,18 +1576,17 @@ class AIGenerator:
                     items = []
 
         valid_sections = {"sec0_opening", "sec1_warmup", "sec2_conditioning", "sec3_stretching"}
-        valid_counts = {
-            "8count_x2", "8count_x2_normal", "8count_x2_slow",
-            "8count_x4", "forward_back_8count", "cadence_10reps",
-            "reps_3x1_fast", "reps_3x1", "reps_3x1_slow",
-            "single_rep_10", "hold_10s", "hold_15s", "hold_30s",
-            "bridge_pattern", "breathing", "cue_only",
-        }
+        valid_counts = set(COUNT_TYPE_LABELS.keys()) | set(LEGACY_COUNT_TYPE_MAP.keys())
 
         normalized_moves = []
         for idx, it in enumerate(items or [], 1):
             if not isinstance(it, dict):
                 continue
+            prev_mov = (
+                existing_movements[idx - 1]
+                if refine_mode and existing_movements and (idx - 1) < len(existing_movements)
+                else {}
+            )
             sec = str(it.get("section", "sec1_warmup")).strip()
             if sec not in valid_sections:
                 sec = "sec1_warmup"
@@ -1581,8 +1595,22 @@ class AIGenerator:
                 ctype = "8count_x2"
             elif ctype == "hold":
                 ctype = "hold_10s"
+            ctype = LEGACY_COUNT_TYPE_MAP.get(ctype, ctype)
             if ctype not in valid_counts:
                 ctype = "8count_x2"
+            spec = get_repeat_count_spec(ctype, default_reps=DEFAULT_REPS_COUNT)
+            raw_rc = it.get("repeat_count")
+            if raw_rc is None and prev_mov:
+                raw_rc = prev_mov.get("repeat_count")
+            try:
+                rc_val = int(raw_rc) if raw_rc is not None else 0
+            except (TypeError, ValueError):
+                rc_val = 0
+            repeat_count_val = (
+                max(spec["min"], min(spec["max"], rc_val))
+                if (spec["customizable"] and rc_val > 0)
+                else (spec["default"] if spec["customizable"] else None)
+            )
 
             name_kr = str(it.get("name_kr") or f"동작 {idx}").strip()
             name_en = str(it.get("name_en") or f"Exercise {idx}").strip()
@@ -1623,8 +1651,22 @@ class AIGenerator:
                 "short_cue_en_6": short_cue if lg == "en_6" else f"{name_en}, begin!",
                 "count_type": ctype,
                 "default_duration_sec": float(it.get("default_duration_sec") or 16.0),
-                "wait_after_sec": float(it.get("wait_after_sec") or 0.0),
+                "wait_after_sec": float(
+                    it.get("wait_after_sec")
+                    if it.get("wait_after_sec") is not None
+                    else (prev_mov.get("wait_after_sec") or 0.0)
+                ),
             }
+            if repeat_count_val is not None:
+                mov["repeat_count"] = repeat_count_val
+            if ctype in FOURTH_BEAT_COUNT_TYPES:
+                raw_fb = it.get("fourth_beat_mode") or (prev_mov.get("fourth_beat_mode") if prev_mov else None)
+                if raw_fb in FOURTH_BEAT_MODES:
+                    mov["fourth_beat_mode"] = raw_fb
+            if prev_mov.get("body_group"):
+                mov["body_group"] = prev_mov["body_group"]
+            if "is_other_side" in prev_mov:
+                mov["is_other_side"] = bool(prev_mov["is_other_side"])
             mov[f"instruction_{lg}"] = inst_lang
             mov[f"short_cue_{lg}"] = short_cue
             normalized_moves.append(mov)

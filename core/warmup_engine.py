@@ -156,14 +156,14 @@ COUNT_TYPE_LABELS: Dict[str, str] = {
     "8count_x2_10": "8박자 x 2회 (1.0초)",
     "8count_x4": "8박자 x 4회 (기본 간격)",
     "forward_back_8count": "등배 8박자 x 2회 (기본 간격)",
-    "cadence_10reps": "4박자 10회",
+    "cadence_10reps": "4박자 반복 (기본 10회)",
     "reps_3x1": "3회 반복 1회 (기본 간격)",
     "reps_3x1_05": "3회 반복 1회 (0.5초)",
     "reps_3x1_06": "3회 반복 1회 (0.6초)",
     "reps_3x1_07": "3회 반복 1회 (0.7초)",
     "reps_3x1_08": "3회 반복 1회 (0.8초)",
     "reps_3x1_10": "3회 반복 1회 (1.0초)",
-    "single_rep_10": "단일 10회",
+    "single_rep_10": "단일 반복 (기본 10회)",
     "hold_10s": "10초 정지 유지",
     "hold_15s": "15초 정지 유지",
     "hold_30s": "30초 정지 유지",
@@ -180,6 +180,89 @@ LEGACY_COUNT_TYPE_MAP: Dict[str, str] = {
     "reps_3x1_fast": "reps_3x1_06",
     "reps_3x1_slow": "reps_3x1_10",
 }
+
+DEFAULT_REPS_COUNT: int = 10
+
+REPS_3X1_TYPES = {
+    "reps_3x1",
+    "reps_3x1_05",
+    "reps_3x1_06",
+    "reps_3x1_07",
+    "reps_3x1_08",
+    "reps_3x1_10",
+}
+
+REP_BASED_COUNT_TYPES = REPS_3X1_TYPES | {
+    "cadence_10reps",
+    "reps_10",
+    "single_rep_10",
+    "alternate_20reps",
+}
+
+FOURTH_BEAT_MODES: Dict[str, str] = {
+    "with_bot": "🗣️ 봇 함께 구령 (하나·둘·셋·하나~열)",
+    "students_only": "🙋 봇 빼고 아이들만 (하나·둘·셋·[회원 응답])",
+}
+
+FOURTH_BEAT_COUNT_TYPES = REPS_3X1_TYPES | {"cadence_10reps", "reps_10"}
+
+
+def _korean_native_count_word(n: int) -> str:
+    """Converts 1..99 into natural Korean native counting callout (e.g., 1->'하나!', 10->'열!')."""
+    num = max(1, min(99, int(n)))
+    ones = ["", "하나", "둘", "셋", "넷", "다섯", "여섯", "일곱", "여덟", "아홉"]
+    tens = ["", "열", "스물", "서른", "마흔", "쉰", "예순", "일흔", "여든", "아흔"]
+    t, o = divmod(num, 10)
+    return f"{tens[t]}{ones[o]}!"
+
+
+def _english_count_word(n: int) -> str:
+    """Converts 1..99 into natural English counting callout (e.g., 1->'One!', 10->'Ten!')."""
+    num = max(1, min(99, int(n)))
+    under_20 = [
+        "", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+        "Eleven", "Twelve", "Thirteen", "Fourteen", "Fifteen", "Sixteen", "Seventeen", "Eighteen", "Nineteen",
+    ]
+    tens = ["", "", "Twenty", "Thirty", "Forty", "Fifty", "Sixty", "Seventy", "Eighty", "Ninety"]
+    if num < 20:
+        return f"{under_20[num]}!"
+    t, o = divmod(num, 10)
+    if o == 0:
+        return f"{tens[t]}!"
+    return f"{tens[t]}-{under_20[o].lower()}!"
+
+
+def get_repeat_count_spec(count_type: str, default_reps: int = DEFAULT_REPS_COUNT) -> Dict[str, Any]:
+    """Returns customizable count/duration specification for a warmup count_type."""
+    ct = LEGACY_COUNT_TYPE_MAP.get(count_type or "", count_type or "")
+    try:
+        base_reps = max(1, min(50, int(default_reps or DEFAULT_REPS_COUNT)))
+    except (TypeError, ValueError):
+        base_reps = DEFAULT_REPS_COUNT
+
+    if ct in REPS_3X1_TYPES:
+        return {"customizable": True, "default": base_reps, "min": 1, "max": 50, "unit": "회", "family": "reps_3x1"}
+    if ct in ("cadence_10reps", "reps_10"):
+        return {"customizable": True, "default": base_reps, "min": 1, "max": 50, "unit": "회", "family": "reps_cadence"}
+    if ct == "single_rep_10":
+        return {"customizable": True, "default": base_reps, "min": 1, "max": 50, "unit": "회", "family": "reps_single"}
+    if ct == "alternate_20reps":
+        return {"customizable": True, "default": base_reps, "min": 1, "max": 50, "unit": "회", "family": "reps_alt"}
+    if ct in ("8count_x2", "8count_x2_06", "8count_x2_07", "8count_x2_08", "8count_x2_09", "8count_x2_10", "forward_back_8count"):
+        return {"customizable": True, "default": 2, "min": 1, "max": 20, "unit": "회", "family": "8count_x2"}
+    if ct == "8count_x1":
+        return {"customizable": True, "default": 1, "min": 1, "max": 20, "unit": "회", "family": "8count_x1"}
+    if ct == "8count_x4":
+        return {"customizable": True, "default": 4, "min": 1, "max": 20, "unit": "회", "family": "8count_x4"}
+    if ct == "8count_both":
+        return {"customizable": True, "default": 1, "min": 1, "max": 10, "unit": "회", "family": "8count_both"}
+    if ct == "hold_10s":
+        return {"customizable": True, "default": 10, "min": 5, "max": 120, "unit": "초", "family": "hold_10s"}
+    if ct == "hold_15s":
+        return {"customizable": True, "default": 15, "min": 5, "max": 120, "unit": "초", "family": "hold_15s"}
+    if ct == "hold_30s":
+        return {"customizable": True, "default": 30, "min": 5, "max": 120, "unit": "초", "family": "hold_30s"}
+    return {"customizable": False, "default": 0, "min": 0, "max": 0, "unit": "", "family": "fixed"}
 
 BODY_GROUP_LABELS: Dict[str, str] = {
     "opening": "0. 수련시작·정렬·경례",
@@ -1121,7 +1204,7 @@ MASTER_MOVEMENTS: List[Dict[str, Any]] = [
         "점핑잭 삼회 반복 일회! Three quick jacks!",
         "Three-rep jumping jacks, go!",
         "Three-rep jumping jacks, begin!",
-        count_type="reps_3x1_06", default_duration_sec=8.0,
+        count_type="reps_3x1", default_duration_sec=28.0,
         body_group="cond_jumping_jack",
     ),
     _mv(
@@ -1157,7 +1240,7 @@ MASTER_MOVEMENTS: List[Dict[str, Any]] = [
         "삼회 반복 일회! Three jumps!",
         "Three squat jumps, go!",
         "Triple squat jumps, begin!",
-        count_type="reps_3x1", default_duration_sec=10.0,
+        count_type="reps_3x1", default_duration_sec=28.0,
         body_group="cond_squat_jump",
     ),
     _mv(
@@ -1193,7 +1276,7 @@ MASTER_MOVEMENTS: List[Dict[str, Any]] = [
         "버피 삼회 반복 일회! Three burpees!",
         "Three fast burpees, go!",
         "Triple speed burpees, begin!",
-        count_type="reps_3x1", default_duration_sec=10.0,
+        count_type="reps_3x1", default_duration_sec=28.0,
         body_group="cond_burpee",
     ),
     _mv(
@@ -1594,7 +1677,7 @@ MASTER_MOVEMENTS: List[Dict[str, Any]] = [
         "누워서 앞차기 삼회 반복 일회! Lying front kicks!",
         "Lying front kicks, go!",
         "Lying front kicks, begin!",
-        count_type="reps_3x1", default_duration_sec=10.0,
+        count_type="reps_3x1", default_duration_sec=28.0,
         body_group="stretch_lying_kick",
     ),
     _mv(
@@ -1612,7 +1695,7 @@ MASTER_MOVEMENTS: List[Dict[str, Any]] = [
         "바깥 족도 밀어차기 삼회 반복 일회! Foot-edge push!",
         "Outer foot push kicks, go!",
         "Foot-edge push kicks, begin!",
-        count_type="reps_3x1", default_duration_sec=10.0,
+        count_type="reps_3x1", default_duration_sec=28.0,
         body_group="stretch_lying_kick",
     ),
 
@@ -2363,6 +2446,13 @@ class WarmupEngine:
         bpm = int(params.get("tempo_bpm", 85) or 85)
         beat_8count_sec = max(0.4, min(1.2, float(params.get("beat_8count_sec", 0.7) or 0.7)))
         beat_3x1_sec = max(0.5, min(1.3, float(params.get("beat_3x1_sec", 0.6) or 0.6)))
+        try:
+            default_reps = max(1, min(50, int(params.get("default_reps_count", DEFAULT_REPS_COUNT) or DEFAULT_REPS_COUNT)))
+        except (TypeError, ValueError):
+            default_reps = DEFAULT_REPS_COUNT
+        global_fourth_mode = str(params.get("fourth_beat_mode", "with_bot") or "with_bot").strip()
+        if global_fourth_mode not in FOURTH_BEAT_MODES:
+            global_fourth_mode = "with_bot"
         signal_type = params.get("signal_type", "next_voice")
         trans_gap = float(params.get("transition_gap_sec", 0.8))
         sport_type = params.get("sport_type", "hapkido")
@@ -2533,6 +2623,8 @@ class WarmupEngine:
                     })
                     curr_time += go_dur + 0.30
 
+                mov_fourth = str(mov.get("fourth_beat_mode") or "").strip()
+                eff_fourth = mov_fourth if mov_fourth in FOURTH_BEAT_MODES else global_fourth_mode
                 count_events, count_dur = cls._generate_count_events(
                     count_type=count_type,
                     lang=lg,
@@ -2543,18 +2635,22 @@ class WarmupEngine:
                     movement_name=mov_name,
                     beat_8count_sec=beat_8count_sec,
                     beat_3x1_sec=beat_3x1_sec,
+                    repeat_count=mov.get("repeat_count"),
+                    default_reps=default_reps,
+                    fourth_beat_mode=eff_fourth,
                 )
                 events.extend(count_events)
                 curr_time += count_dur
 
                 # (4) 기초체력(sec2_conditioning) 종료 직후 짧은 호흡·다리털기 또는 숨고르기 딜레이
                 if mov_sec == "sec2_conditioning" and cond_recovery_mode != "none":
+                    silent_tail = float(events[-1].get("silent_tail_sec", 0.0) or 0.0) if events else 0.0
                     if cond_recovery_mode == "guide":
                         if events:
                             events[-1]["wait_after_sec"] = max(
-                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), 0.60
+                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), round(0.60 + silent_tail, 3)
                             )
-                        curr_time += 0.45
+                        curr_time += 0.45 + silent_tail
                         rec_text = cls.get_conditioning_recovery_cue(
                             mov, lg, mode, lang_order=lang_order
                         )
@@ -2583,9 +2679,9 @@ class WarmupEngine:
                         delay_sec = 2.5 if cond_recovery_mode == "delay_short" else 4.0
                         if events:
                             events[-1]["wait_after_sec"] = max(
-                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), delay_sec
+                                float(events[-1].get("wait_after_sec", 0.0) or 0.0), round(delay_sec + silent_tail, 3)
                             )
-                        curr_time += delay_sec
+                        curr_time += delay_sec + silent_tail
 
             if not (events and events[-1].get("wait_after_sec", 0.0) > 0 and (count_type == "cue_only" or mov_sec == "sec2_conditioning")):
                 curr_time += trans_gap
@@ -2616,6 +2712,8 @@ class WarmupEngine:
             "tempo_bpm": bpm,
             "beat_8count_sec": beat_8count_sec,
             "beat_3x1_sec": beat_3x1_sec,
+            "default_reps_count": default_reps,
+            "fourth_beat_mode": global_fourth_mode,
             "language": lg,
             "coaching_mode": mode,
             "lang_order": lang_order,
@@ -2646,8 +2744,9 @@ class WarmupEngine:
             realigned.append(ev)
 
             if ev_type in ("voice", "count", "next_voice", "go_cue"):
+                silent_tail = float(ev.get("silent_tail_sec", 0.0) or 0.0)
                 start_ms = int(curr_t * 1000)
-                end_ms = int((curr_t + dur + 0.25) * 1000)
+                end_ms = int((curr_t + dur + silent_tail + 0.25) * 1000)
                 duck_segments.append((start_ms, end_ms))
 
             if ev_type == "count":
@@ -2683,10 +2782,23 @@ class WarmupEngine:
         movement_name: str = "",
         beat_8count_sec: float = 0.7,
         beat_3x1_sec: float = 0.7,
+        repeat_count: Optional[int] = None,
+        default_reps: int = DEFAULT_REPS_COUNT,
+        fourth_beat_mode: str = "with_bot",
     ) -> Tuple[List[Dict[str, Any]], float]:
-        """7단계 언어 난이도 및 사용자 선택 간격(0.4~1.0초)에 맞춘 리듬 구령 이벤트 생성."""
+        """언어 난이도, 사용자 선택 간격(0.4~1.0초) 및 반복 횟수/유지 시간에 맞춘 리듬 구령 이벤트 생성."""
         lg = normalize_lang_code(lang)
         ct = LEGACY_COUNT_TYPE_MAP.get(count_type, count_type)
+        students_only = (fourth_beat_mode == "students_only")
+        spec = get_repeat_count_spec(ct, default_reps=default_reps)
+        if spec["customizable"]:
+            try:
+                rc_val = int(repeat_count) if repeat_count is not None else 0
+            except (TypeError, ValueError):
+                rc_val = 0
+            eff_cnt = max(spec["min"], min(spec["max"], rc_val if rc_val > 0 else spec["default"]))
+        else:
+            eff_cnt = 0
         use_en_count = lg in ("en_2", "en_3") or lg in ENGLISH_ONLY_LANGS
         c_events: List[Dict[str, Any]] = []
         t = start_time
@@ -2742,6 +2854,15 @@ class WarmupEngine:
             ["Four!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"],
         ]
 
+        def _build_8count_sets(num_sets: int, use_en: bool) -> List[List[str]]:
+            tail_en = ["Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!"]
+            tail_kr = ["둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!"]
+            rows: List[List[str]] = []
+            for s_num in range(1, max(1, num_sets) + 1):
+                head = _english_count_word(s_num) if use_en else _korean_native_count_word(s_num)
+                rows.append([head] + (list(tail_en) if use_en else list(tail_kr)))
+            return rows
+
         def _emit_8count_sets(sets: List[List[str]], step_sec: float, speed_tag: str, est_dur: float) -> None:
             nonlocal t
             for s_idx, s in enumerate(sets):
@@ -2767,22 +2888,20 @@ class WarmupEngine:
 
         if ct == "8count_x2" or ct in fixed_8count_steps:
             step = beat_8count_sec if ct == "8count_x2" else fixed_8count_steps[ct]
-            sets = en_8[:2] if use_en_count else kr_8[:2]
+            sets = _build_8count_sets(eff_cnt, use_en_count)
             _emit_8count_sets(sets, step, _speed_tag_for_step(step), min(0.46, step * 0.68))
 
         elif ct == "8count_x1":
             step = beat_8count_sec
-            sets = [en_8[0]] if use_en_count else [kr_8[0]]
+            sets = _build_8count_sets(eff_cnt, use_en_count)
             _emit_8count_sets(sets, step, _speed_tag_for_step(step), min(0.46, step * 0.68))
 
         elif ct == "8count_both":
             step = beat_8count_sec
             spd = _speed_tag_for_step(step)
             est = min(0.46, step * 0.68)
-            seq = en_8[0] if use_en_count else kr_8[0]
-            for w in seq:
-                c_events.append(_make_ev("count", w, est, min_step=step, count_speed=spd))
-                t += step
+            sets_side = _build_8count_sets(eff_cnt, use_en_count)
+            _emit_8count_sets(sets_side, step, spd, est)
             is_rot = (
                 "돌려" in movement_name
                 or "돌리" in movement_name
@@ -2792,13 +2911,11 @@ class WarmupEngine:
             sw_txt = "The other way!" if is_rot else "The other side!"
             c_events.append(_make_ev("go_cue", sw_txt, 0.65, force_en=True))
             t += 0.65 + 0.30
-            for w in seq:
-                c_events.append(_make_ev("count", w, est, min_step=step, count_speed=spd))
-                t += step
+            _emit_8count_sets(sets_side, step, spd, est)
 
         elif ct == "8count_x4":
             step = beat_8count_sec
-            sets = en_8 if use_en_count else kr_8
+            sets = _build_8count_sets(eff_cnt, use_en_count)
             _emit_8count_sets(sets, step, _speed_tag_for_step(step), min(0.46, step * 0.68))
 
         elif ct == "forward_back_8count":
@@ -2809,43 +2926,61 @@ class WarmupEngine:
                 w_list = ["손바닥!", "둘!", "팔꿈치!", "넷!", "Back!", "여섯!", "일곱!", "여덟!"]
             else:
                 w_list = ["Hands!", "Two!", "Elbows!", "Four!", "Bend back!", "Six!", "Seven!", "Eight!"]
-            _emit_8count_sets([w_list, list(w_list)], step, _speed_tag_for_step(step), min(0.46, step * 0.68))
+            _emit_8count_sets([list(w_list) for _ in range(eff_cnt)], step, _speed_tag_for_step(step), min(0.46, step * 0.68))
 
         elif ct in ("cadence_10reps", "reps_10"):
             cadence_step = max(0.42, min(0.62, beat_interval * 0.68))
-            if use_en_count:
-                base = ["One!", "Two!", "Three!"]
-                finals = ["One!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!", "Nine!", "Ten!"]
-            else:
-                base = ["하나!", "둘!", "셋!"]
-                finals = ["하나!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!", "아홉!", "열!"]
-            for idx_r in range(10):
-                for w in (base[0], base[1], base[2], finals[idx_r]):
-                    c_events.append(_make_ev("count", w, 0.34, min_step=cadence_step, count_speed="fast"))
+            base = ["One!", "Two!", "Three!"] if use_en_count else ["하나!", "둘!", "셋!"]
+            if students_only:
+                for idx_r in range(1, eff_cnt + 1):
+                    c_events.append(_make_ev("count", base[0], 0.34, min_step=cadence_step, count_speed="fast"))
                     t += cadence_step
+                    c_events.append(_make_ev("count", base[1], 0.34, min_step=cadence_step, count_speed="fast"))
+                    t += cadence_step
+                    ev3 = _make_ev("count", base[2], 0.34, min_step=cadence_step * 2.0, count_speed="fast")
+                    ev3["silent_tail_sec"] = round(cadence_step, 3)
+                    c_events.append(ev3)
+                    t += cadence_step * 2.0
+            else:
+                for idx_r in range(1, eff_cnt + 1):
+                    final_w = _english_count_word(idx_r) if use_en_count else _korean_native_count_word(idx_r)
+                    for w in (base[0], base[1], base[2], final_w):
+                        c_events.append(_make_ev("count", w, 0.34, min_step=cadence_step, count_speed="fast"))
+                        t += cadence_step
 
         elif ct == "reps_3x1" or ct in fixed_3x1_steps:
-            words = ["One!", "Two!", "Three!", "One!"] if use_en_count else ["하나!", "둘!", "셋!", "하나!"]
             step = beat_3x1_sec if ct == "reps_3x1" else fixed_3x1_steps[ct]
             spd = _speed_tag_for_step(step)
             est = min(0.48, step * 0.75)
-            for w in words:
-                c_events.append(_make_ev("count", w, est, min_step=step, count_speed=spd))
-                t += step
+            base = ["One!", "Two!", "Three!"] if use_en_count else ["하나!", "둘!", "셋!"]
+            if students_only:
+                for idx_r in range(1, eff_cnt + 1):
+                    c_events.append(_make_ev("count", base[0], est, min_step=step, count_speed=spd))
+                    t += step
+                    c_events.append(_make_ev("count", base[1], est, min_step=step, count_speed=spd))
+                    t += step
+                    beat3_step = step * 2.0 + (0.08 if idx_r < eff_cnt else 0.0)
+                    ev3 = _make_ev("count", base[2], est, min_step=beat3_step, count_speed=spd)
+                    ev3["silent_tail_sec"] = round(step, 3)
+                    c_events.append(ev3)
+                    t += beat3_step
+            else:
+                for idx_r in range(1, eff_cnt + 1):
+                    final_w = _english_count_word(idx_r) if use_en_count else _korean_native_count_word(idx_r)
+                    for w_idx, w in enumerate((base[0], base[1], base[2], final_w)):
+                        beat_step = step + (0.08 if (w_idx == 3 and idx_r < eff_cnt) else 0.0)
+                        c_events.append(_make_ev("count", w, est, min_step=beat_step, count_speed=spd))
+                        t += beat_step
 
         elif count_type == "single_rep_10":
-            s_list = (
-                ["One!", "Two!", "Three!", "Four!", "Five!", "Six!", "Seven!", "Eight!", "Nine!", "Ten!"]
-                if use_en_count
-                else ["하나!", "둘!", "셋!", "넷!", "다섯!", "여섯!", "일곱!", "여덟!", "아홉!", "열!"]
-            )
             rep_step = max(1.5, beat_interval * 2.5)
-            for w in s_list:
+            for idx_r in range(1, eff_cnt + 1):
+                w = _english_count_word(idx_r) if use_en_count else _korean_native_count_word(idx_r)
                 c_events.append(_make_ev("count", w, 0.7, min_step=rep_step))
                 t += rep_step
 
         elif count_type == "alternate_20reps":
-            alt_list = (["Left", "Right"] * 10) if use_en_count else (["왼발", "오른발"] * 10)
+            alt_list = (["Left", "Right"] * eff_cnt) if use_en_count else (["왼발", "오른발"] * eff_cnt)
             alt_step = max(0.45, beat_interval * 0.85)
             for w in alt_list:
                 c_events.append(_make_ev("count", w, 0.35, min_step=alt_step, count_speed="fast"))
@@ -2891,23 +3026,28 @@ class WarmupEngine:
             t += 1.5
 
         elif count_type.startswith("hold_"):
-            hold_sec = 30.0 if "30s" in count_type else (15.0 if "15s" in count_type else 10.0)
-            pre_wait = max(3.0, hold_sec - 5.0)
+            hold_sec = float(eff_cnt) if eff_cnt > 0 else (30.0 if "30s" in count_type else (15.0 if "15s" in count_type else 10.0))
+            if hold_sec <= 5.0:
+                pre_wait = 1.0
+                countdown_nums = tuple(str(n) for n in range(max(1, int(hold_sec) - 1), 0, -1))
+            else:
+                pre_wait = max(1.0, hold_sec - 5.0)
+                countdown_nums = ("4", "3", "2", "1")
             if lg == "kr":
-                pre_cue = "호흡하며 천천히 유지합니다! 5초 전..."
+                pre_cue = "호흡하며 천천히 유지합니다! 5초 전..." if hold_sec > 5.0 else "호흡하며 천천히 유지합니다!"
                 relax_cue = "바로!"
             elif lg in ("en_1", "en_2", "en_3"):
-                pre_cue = "깊게 호흡하며 유지! Five seconds!"
+                pre_cue = "깊게 호흡하며 유지! Five seconds!" if hold_sec > 5.0 else "깊게 호흡하며 유지!"
                 relax_cue = "바로! Relax!"
             elif lg == "en_only_1":
-                pre_cue = "Hold it! Five seconds!"
+                pre_cue = "Hold it! Five seconds!" if hold_sec > 5.0 else "Hold it!"
                 relax_cue = "Relax!"
             else:
-                pre_cue = "Keep breathing steadily... five seconds left!"
+                pre_cue = "Keep breathing steadily... five seconds left!" if hold_sec > 5.0 else "Keep breathing steadily!"
                 relax_cue = "Relax!"
             c_events.append(_make_ev("voice", pre_cue, 1.6, wait_after=pre_wait))
             t += 1.6 + pre_wait
-            for cn in ("4", "3", "2", "1"):
+            for cn in countdown_nums:
                 c_events.append(_make_ev("count", cn, 0.5, min_step=1.0))
                 t += 1.0
             c_events.append(_make_ev("voice", relax_cue, 0.8))
